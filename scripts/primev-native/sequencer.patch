@@ -1,0 +1,119 @@
+diff --git a/sequencer/api/rest.go b/sequencer/api/rest.go
+index 67f0042..b452429 100644
+--- a/sequencer/api/rest.go
++++ b/sequencer/api/rest.go
+@@ -4,7 +4,9 @@ import (
+ 	"context"
+ 	"encoding/hex"
+ 	"encoding/json"
++	"net"
+ 	"net/http"
++	"os"
+ 	"strings"
+ 	"time"
+ 
+@@ -194,7 +196,7 @@ func (api *RestAPI) Start(ctx context.Context, runner service.Runner) error {
+ 	mux.HandleFunc("/decrypted_tx/", api.GetDecryptedTx)
+ 
+ 	httpServer := &http.Server{
+-		Addr:    ":" + api.apiPort,
++		Addr:    net.JoinHostPort(os.Getenv("PRIMEV_BIND_HOST"), api.apiPort),
+ 		Handler: mux,
+ 	}
+ 
+diff --git a/sequencer/main.go b/sequencer/main.go
+index b36400a..7e5d820 100644
+--- a/sequencer/main.go
++++ b/sequencer/main.go
+@@ -5,6 +5,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"os/signal"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"syscall"
+@@ -20,6 +21,7 @@ import (
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/p2p"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/p2pmsg"
+ 	"github.com/spf13/cobra"
++	"google.golang.org/protobuf/proto"
+ 
+ 	"primev-poc/api"
+ 	"primev-poc/bidder"
+@@ -196,8 +198,8 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+ 						Str("slash_amount", bid.SlashAmount).
+ 						Msg("Bid created")
+ 
+-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+-					commitments, err := bidManager.SubmitBidGRPC(ctx, s.grpcAddr, bid)
++					bidCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
++					commitments, err := bidManager.SubmitBidGRPC(bidCtx, s.grpcAddr, bid)
+ 					cancel()
+ 					if err != nil || len(commitments) == 0 {
+ 						zlog.Error().Err(err).Msg("Failed to submit bid to gRPC server")
+@@ -213,14 +215,19 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+ 					zlog.Debug().Int("commitment_count", len(commitments)).Msg("Received commitments from gRPC server")
+ 
+ 					for _, c := range commitments {
++						if c.GetBlockNumber() != bid.GetBlockNumber() || !slices.Equal(c.GetTxHashes(), bid.GetTxHashes()) ||
++							!proto.Equal(c.GetBidOptions(), bid.GetBidOptions()) {
++							zlog.Error().Msg("Verified bidder response does not match the submitted bid")
++							continue
++						}
+ 						identityPrefixes, err := getIdentityPrefixes(c.BidOptions)
+ 						if err != nil {
+ 							zlog.Error().Err(err).Msg("Failed to get identities")
+ 							continue
+ 						}
+-						ctx, _ = context.WithTimeout(context.Background(), 2*time.Minute)
++						sendCtx, stopSend := context.WithTimeout(ctx, 2*time.Minute)
+ 
+-						err = s.p2p.SendMessage(ctx, &p2pmsg.Commitment{
++						err = s.p2p.SendMessage(sendCtx, &p2pmsg.Commitment{
+ 							InstanceId:           s.instanceId,
+ 							TxHashes:             c.GetTxHashes(),
+ 							BidAmount:            c.GetBidAmount(),
+@@ -237,6 +244,7 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+ 							SlashAmount:          c.GetSlashAmount(),
+ 							Identities:           identityPrefixes,
+ 						})
++						stopSend()
+ 						if err != nil {
+ 							zlog.Error().Err(err).Msg("Failed to send commitment to keypers")
+ 							continue
+@@ -369,6 +377,11 @@ func readFromEnv() (*SequencerConfig, error) {
+ 		return nil, fmt.Errorf("failed to parse p2p environment: %w", err)
+ 	}
+ 	p2pConfig.Environment = env.Environment(p2pEnviroment)
++	if p2pConfig.Environment == env.EnvironmentLocal {
++		p2pConfig.ListenAddresses = []*address.P2PAddress{
++			address.MustP2PAddress("/ip4/127.0.0.1/tcp/" + p2pPort),
++		}
++	}
+ 	p2pConfig.DiscoveryNamespace = getEnvOrDefault("P2P_DISCOVERY_NAMESPACE", "primev-poc")
+ 
+ 	verificationInterval := getEnvOrDefault("VERIFICATION_INTERVAL", "10s")
+diff --git a/sequencer/rpc/server.go b/sequencer/rpc/server.go
+index 051a9ef..3e455c3 100644
+--- a/sequencer/rpc/server.go
++++ b/sequencer/rpc/server.go
+@@ -6,7 +6,9 @@ import (
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"io"
++	"net"
+ 	"net/http"
++	"os"
+ 	"time"
+ 
+ 	"primev-poc/shutter"
+@@ -67,7 +69,7 @@ func NewRPCServer(config *Config, txStore *txstore.TransactionStore, maxInclusio
+ 
+ func (s *RPCServer) Start(ctx context.Context, runner service.Runner) error {
+ 	httpServer := &http.Server{
+-		Addr:    ":" + s.config.Port,
++		Addr:    net.JoinHostPort(os.Getenv("PRIMEV_BIND_HOST"), s.config.Port),
+ 		Handler: s,
+ 	}
+ 	runner.Go(httpServer.ListenAndServe)

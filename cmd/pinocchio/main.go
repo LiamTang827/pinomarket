@@ -30,6 +30,12 @@ func write(path string, v any) error {
 	return os.WriteFile(path, append(b, '\n'), 0600)
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "primev" {
+		if err := live.RunPrimevCLI(os.Args[2:]); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "network" || os.Args[1] == "net") {
 		if err := live.RunCLI(os.Args[2:]); err != nil {
 			fail(err)
@@ -37,6 +43,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
+		fmt.Println("pinocchio primev init|up|serve|run (use -h after command)")
 		fmt.Println("pinocchio network init|node|ready|open|submit|measure|wait|status|audit\npinocchio run [-scenario normal|delay|omission|refusal|equivocation|late|capacity|funds|cancel|duplicate|corrupt|drop] [-config path] [-out runs/demo]\npinocchio verify -file runs/demo/evidence.json\npinocchio audit -file runs/demo/report.json\npinocchio replay -file runs/demo/report.json")
 		return
 	}

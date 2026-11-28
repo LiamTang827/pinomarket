@@ -1,0 +1,438 @@
+diff --git a/rolling-shutter/keyperimpl/primev/database/definition.go b/rolling-shutter/keyperimpl/primev/database/definition.go
+index 77c0eaf..725ec56 100644
+--- a/rolling-shutter/keyperimpl/primev/database/definition.go
++++ b/rolling-shutter/keyperimpl/primev/database/definition.go
+@@ -17,7 +17,7 @@ var files embed.FS
+ var Definition db.Definition
+ 
+ func init() {
+-	def, err := db.NewSQLCDefinition(files, "sql/", "primevkeyper", 1)
++	def, err := db.NewSQLCDefinition(files, "sql/", "primevkeyper", 2)
+ 	if err != nil {
+ 		log.Fatal().Err(err).Msg("failed to initialize DB metadata")
+ 	}
+diff --git a/rolling-shutter/keyperimpl/primev/database/sql/schemas/primev.sql b/rolling-shutter/keyperimpl/primev/database/sql/schemas/primev.sql
+index 954fc42..4a15666 100644
+--- a/rolling-shutter/keyperimpl/primev/database/sql/schemas/primev.sql
++++ b/rolling-shutter/keyperimpl/primev/database/sql/schemas/primev.sql
+@@ -1,4 +1,4 @@
+--- schema-version: primev-1 --
++-- schema-version: primev-2 --
+ -- Please change the version above if you make incompatible changes to
+ -- the schema. We'll use this to check we're using the right schema.
+ 
+@@ -33,4 +33,10 @@ CREATE TABLE provider_registry_events(
+     provider_address text NOT NULL,
+     bls_keys bytea[] NOT NULL,
+     PRIMARY KEY (provider_address)
+-);
+\ No newline at end of file
++);
++
++CREATE TABLE primev_commitment_votes(
++    bid_scope text NOT NULL,
++    provider_address text NOT NULL,
++    PRIMARY KEY (bid_scope, provider_address)
++);
+diff --git a/rolling-shutter/keyperimpl/primev/handler.go b/rolling-shutter/keyperimpl/primev/handler.go
+index 0cae991..afcdab3 100644
+--- a/rolling-shutter/keyperimpl/primev/handler.go
++++ b/rolling-shutter/keyperimpl/primev/handler.go
+@@ -2,89 +2,222 @@ package primev
+ 
+ import (
+ 	"context"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"os"
++	"strings"
++	"sync"
++	"time"
+ 
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/crypto"
++	"github.com/jackc/pgx/v4"
+ 	"github.com/jackc/pgx/v4/pgxpool"
+ 	pubsub "github.com/libp2p/go-libp2p-pubsub"
+-	"github.com/pkg/errors"
++	"github.com/libp2p/go-libp2p/core/peer"
+ 
+ 	corekeyperdatabase "github.com/shutter-network/rolling-shutter/rolling-shutter/keyper/database"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyper/epochkghandler"
+-	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyperimpl/primev/database"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/broker"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/identitypreimage"
++	"github.com/shutter-network/rolling-shutter/rolling-shutter/p2p"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/p2pmsg"
+ )
+ 
++const requiredProviders = 3
++
+ type PrimevCommitmentHandler struct {
+-	config                   *Config
++	instanceID               uint64
++	sequencer                peer.ID
++	bidder                   common.Address
++	providers                map[common.Address]bool
++	providerNames            []string
+ 	decryptionTriggerChannel chan *broker.Event[*epochkghandler.DecryptionTrigger]
+ 	dbpool                   *pgxpool.Pool
++
++	mu       sync.Mutex
++	released map[string]int64
++}
++
++func newPrimevCommitmentHandler(config *Config, pool *pgxpool.Pool, releases chan *broker.Event[*epochkghandler.DecryptionTrigger]) (*PrimevCommitmentHandler, error) {
++	sequencer, err := peer.Decode(os.Getenv("PRIMEV_SEQUENCER_PEER_ID"))
++	if err != nil {
++		return nil, fmt.Errorf("PRIMEV_SEQUENCER_PEER_ID: %w", err)
++	}
++	bidderText := os.Getenv("PRIMEV_BIDDER_ADDRESS")
++	bidder := common.HexToAddress(bidderText)
++	if !common.IsHexAddress(bidderText) || bidder == (common.Address{}) {
++		return nil, fmt.Errorf("invalid PRIMEV_BIDDER_ADDRESS")
++	}
++	h := &PrimevCommitmentHandler{
++		instanceID: config.InstanceID, sequencer: sequencer, bidder: bidder,
++		providers: map[common.Address]bool{}, released: map[string]int64{},
++		decryptionTriggerChannel: releases, dbpool: pool,
++	}
++	for _, name := range strings.Split(os.Getenv("PRIMEV_PROVIDER_ADDRESSES"), ",") {
++		address := common.HexToAddress(strings.TrimSpace(name))
++		if !common.IsHexAddress(strings.TrimSpace(name)) || address == (common.Address{}) || h.providers[address] {
++			return nil, fmt.Errorf("invalid or duplicate PRIMEV_PROVIDER_ADDRESSES entry %q", name)
++		}
++		h.providers[address] = true
++		h.providerNames = append(h.providerNames, address.Hex())
++	}
++	if len(h.providers) < requiredProviders {
++		return nil, fmt.Errorf("configure at least %d distinct Primev providers", requiredProviders)
++	}
++	return h, nil
+ }
+ 
+ func (h *PrimevCommitmentHandler) MessagePrototypes() []p2pmsg.Message {
+ 	return []p2pmsg.Message{&p2pmsg.Commitment{}}
+ }
+ 
+-func (h *PrimevCommitmentHandler) ValidateMessage(ctx context.Context, msg p2pmsg.Message) (pubsub.ValidationResult, error) {
+-	commitment := msg.(*p2pmsg.Commitment)
+-	if len(commitment.Identities) != len(commitment.TxHashes) {
+-		return pubsub.ValidationReject, errors.Errorf("number of identities (%d) does not match number of tx hashes (%d)", len(commitment.Identities), len(commitment.TxHashes))
++type verifiedCommitment struct {
++	msg        *p2pmsg.Commitment
++	provider   common.Address
++	scope      string
++	txHashes   []string
++	identities []identitypreimage.IdentityPreimage
++}
++
++func (h *PrimevCommitmentHandler) verify(ctx context.Context, msg p2pmsg.Message) (verifiedCommitment, error) {
++	c, ok := msg.(*p2pmsg.Commitment)
++	if !ok || p2p.MessageAuthor(ctx) != h.sequencer {
++		return verifiedCommitment{}, fmt.Errorf("commitment must come from the configured signed GossipSub sequencer")
++	}
++	if c.InstanceId != h.instanceID || c.BlockNumber <= 0 || len(c.Identities) == 0 ||
++		len(c.Identities) != len(c.TxHashes) || c.DecayEndTimestamp < time.Now().UnixMilli() {
++		return verifiedCommitment{}, fmt.Errorf("invalid commitment instance, block, transaction list, or expiry")
+ 	}
+-	if commitment.GetInstanceId() != h.config.InstanceID {
+-		return pubsub.ValidationReject, errors.Errorf("instance ID mismatch (want=%d, have=%d)", h.config.InstanceID, commitment.GetInstanceId())
++	bidder, bidDigest, err := recoverPrimevSigner(c.ReceivedBidDigest, c.ReceivedBidSignature)
++	if err != nil || bidder != h.bidder {
++		return verifiedCommitment{}, fmt.Errorf("invalid configured bidder signature")
++	}
++	provider, _, err := recoverPrimevSigner(c.CommitmentDigest, c.CommitmentSignature)
++	if err != nil || !h.providers[provider] || !common.IsHexAddress(c.ProviderAddress) || provider != common.HexToAddress(c.ProviderAddress) {
++		return verifiedCommitment{}, fmt.Errorf("invalid configured provider signature")
++	}
++
++	out := verifiedCommitment{msg: c, provider: provider}
++	identityNames := make([]string, 0, len(c.Identities))
++	for i, value := range c.Identities {
++		prefix, prefixErr := primevHex(value, 32)
++		hash, hashErr := primevHex(c.TxHashes[i], 32)
++		if prefixErr != nil || hashErr != nil {
++			return verifiedCommitment{}, fmt.Errorf("invalid identity prefix or transaction hash")
++		}
++		identity := identitypreimage.IdentityPreimage(crypto.Keccak256(prefix, bidder.Bytes()))
++		out.identities = append(out.identities, identity)
++		identityNames = append(identityNames, identity.Hex())
++		out.txHashes = append(out.txHashes, common.BytesToHash(hash).Hex())
++	}
++	// The stock bidder verifies the full signed preconfirmation against the
++	// bid. The pinned sequencer author binds the forwarded fields to that
++	// verified response. Group canonical identities in their original order.
++	encoded, err := json.Marshal(struct {
++		Instance             uint64
++		Block                int64
++		Bid                  common.Hash
++		TxHashes, Identities []string
++	}{c.InstanceId, c.BlockNumber, bidDigest, out.txHashes, identityNames})
++	if err != nil {
++		return verifiedCommitment{}, err
++	}
++	out.scope = crypto.Keccak256Hash(encoded).Hex()
++	return out, nil
++}
++
++func (h *PrimevCommitmentHandler) ValidateMessage(ctx context.Context, msg p2pmsg.Message) (pubsub.ValidationResult, error) {
++	if _, err := h.verify(ctx, msg); err != nil {
++		return pubsub.ValidationReject, err
+ 	}
+ 	return pubsub.ValidationAccept, nil
+-	// TODO: more validations need to be done here
+ }
+ 
+ func (h *PrimevCommitmentHandler) HandleMessage(ctx context.Context, msg p2pmsg.Message) ([]p2pmsg.Message, error) {
+-	commitment := msg.(*p2pmsg.Commitment)
++	v, err := h.verify(ctx, msg)
++	if err != nil {
++		return nil, err
++	}
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	now := time.Now().UnixMilli()
++	for scope, expiry := range h.released {
++		if expiry < now {
++			delete(h.released, scope)
++		}
++	}
++	if _, sent := h.released[v.scope]; sent {
++		return nil, nil
++	}
+ 
+-	identityPreimages := make([]identitypreimage.IdentityPreimage, 0, len(commitment.Identities))
+-	for _, identity := range commitment.Identities {
+-		identityPreimage, err := identitypreimage.HexToIdentityPreimage(identity)
++	var votes int
++	c := v.msg
++	err = h.dbpool.BeginFunc(ctx, func(tx pgx.Tx) error {
++		eon, err := corekeyperdatabase.New(tx).GetEonForBlockNumber(ctx, c.BlockNumber)
+ 		if err != nil {
+-			return nil, err
++			return err
++		}
++		for i, identity := range v.identities {
++			_, err := tx.Exec(ctx, `INSERT INTO committed_transactions (eon, identity_preimage, block_number, tx_hash)
++				VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, eon.Eon, identity.Hex(), c.BlockNumber, v.txHashes[i])
++			if err != nil {
++				return err
++			}
+ 		}
+-		identityPreimages = append(identityPreimages, identityPreimage)
++		_, err = tx.Exec(ctx, `INSERT INTO commitment (tx_hashes, provider_address, commitment_signature, commitment_digest, block_number)
++			VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
++			v.txHashes, v.provider.Hex(), c.CommitmentSignature, c.CommitmentDigest, c.BlockNumber)
++		if err != nil {
++			return err
++		}
++		_, err = tx.Exec(ctx, `INSERT INTO primev_commitment_votes (bid_scope, provider_address)
++			VALUES ($1, $2) ON CONFLICT DO NOTHING`, v.scope, v.provider.Hex())
++		if err != nil {
++			return err
++		}
++		return tx.QueryRow(ctx, `SELECT count(*) FROM primev_commitment_votes
++			WHERE bid_scope = $1 AND provider_address = ANY($2::text[])`, v.scope, h.providerNames).Scan(&votes)
++	})
++	if err != nil || votes < requiredProviders {
++		return nil, err
+ 	}
+-
+-	decryptionTrigger := &epochkghandler.DecryptionTrigger{
+-		BlockNumber:       uint64(commitment.BlockNumber),
+-		IdentityPreimages: identityPreimages,
++	trigger := &epochkghandler.DecryptionTrigger{
++		BlockNumber: uint64(c.BlockNumber), IdentityPreimages: v.identities,
+ 	}
++	select {
++	case h.decryptionTriggerChannel <- broker.NewEvent(trigger):
++		h.released[v.scope] = c.DecayEndTimestamp
++		return nil, nil
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
+ 
+-	blockNumbers := make([]int64, 0, len(commitment.Identities))
+-	eons := make([]int64, 0, len(commitment.Identities))
++func primevHex(value string, size int) ([]byte, error) {
++	value = strings.TrimPrefix(strings.TrimPrefix(value, "0x"), "0X")
++	if len(value) != size*2 {
++		return nil, fmt.Errorf("expected %d hex-encoded bytes", size)
++	}
++	return hex.DecodeString(value)
++}
+ 
+-	obsKeyperDB := corekeyperdatabase.New(h.dbpool)
+-	eon, err := obsKeyperDB.GetEonForBlockNumber(ctx, int64(commitment.BlockNumber))
++func recoverPrimevSigner(digest, signature string) (common.Address, common.Hash, error) {
++	payload, err := primevHex(digest, 32)
+ 	if err != nil {
+-		return nil, err
++		return common.Address{}, common.Hash{}, err
+ 	}
+-	for range commitment.Identities {
+-		blockNumbers = append(blockNumbers, int64(commitment.BlockNumber))
+-		eons = append(eons, eon.Eon)
+-	}
+-
+-	db := database.New(h.dbpool)
+-	err = db.InsertMultipleTransactionsAndUpsertCommitment(ctx, database.InsertMultipleTransactionsAndUpsertCommitmentParams{
+-		Column1:             eons,
+-		Column2:             commitment.TxHashes, // right now identityPreimage is txHash
+-		Column3:             blockNumbers,
+-		Column4:             commitment.TxHashes,
+-		ProviderAddress:     commitment.ProviderAddress,
+-		CommitmentSignature: commitment.CommitmentSignature,
+-		CommitmentDigest:    commitment.CommitmentDigest,
+-		BlockNumber:         int64(commitment.BlockNumber),
+-	})
++	sig, err := primevHex(signature, crypto.SignatureLength)
+ 	if err != nil {
+-		return nil, err
++		return common.Address{}, common.Hash{}, err
+ 	}
+-
+-	//TODO: before sending the dec trigger, we need to check if majority of providers have generated commitments
+-
+-	h.decryptionTriggerChannel <- broker.NewEvent(decryptionTrigger)
+-
+-	return nil, nil
++	if sig[64] == 27 || sig[64] == 28 {
++		sig[64] -= 27
++	}
++	pub, err := crypto.SigToPub(payload, sig)
++	if err != nil || !crypto.VerifySignature(crypto.FromECDSAPub(pub), payload, sig[:64]) {
++		return common.Address{}, common.Hash{}, fmt.Errorf("invalid secp256k1 signature")
++	}
++	return crypto.PubkeyToAddress(*pub), common.BytesToHash(payload), nil
+ }
+diff --git a/rolling-shutter/keyperimpl/primev/keyper.go b/rolling-shutter/keyperimpl/primev/keyper.go
+index 4a1476d..e2d8865 100644
+--- a/rolling-shutter/keyperimpl/primev/keyper.go
++++ b/rolling-shutter/keyperimpl/primev/keyper.go
+@@ -14,14 +14,13 @@ import (
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyper"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyper/epochkghandler"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyper/kprconfig"
+-	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyperimpl/gnosis/database"
+ 	providerregistry "github.com/shutter-network/rolling-shutter/rolling-shutter/keyperimpl/primev/abi"
++	"github.com/shutter-network/rolling-shutter/rolling-shutter/keyperimpl/primev/database"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/broker"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/chainsync"
+ 	syncevent "github.com/shutter-network/rolling-shutter/rolling-shutter/medley/chainsync/event"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/db"
+ 	"github.com/shutter-network/rolling-shutter/rolling-shutter/medley/service"
+-	"github.com/shutter-network/rolling-shutter/rolling-shutter/p2p"
+ )
+ 
+ var ErrParseKeyperSet = errors.New("cannot parse KeyperSet")
+@@ -61,17 +60,6 @@ func (k *Keyper) Start(ctx context.Context, runner service.Runner) error {
+ 		return errors.Wrap(err, "failed to connect to database")
+ 	}
+ 
+-	messageSender, err := p2p.New(k.config.P2P)
+-	if err != nil {
+-		return errors.Wrap(err, "failed to initialize p2p messaging")
+-	}
+-
+-	// TODO: do we need a middleware also here?
+-	messageSender.AddMessageHandler(&PrimevCommitmentHandler{
+-		config:                   k.config,
+-		decryptionTriggerChannel: k.decryptionTriggerChannel,
+-	})
+-
+ 	k.core, err = NewKeyper(k)
+ 	if err != nil {
+ 		return errors.Wrap(err, "can't instantiate keyper core")
+@@ -115,6 +103,10 @@ func (k *Keyper) Start(ctx context.Context, runner service.Runner) error {
+ }
+ 
+ func NewKeyper(kpr *Keyper) (*keyper.KeyperCore, error) {
++	handler, err := newPrimevCommitmentHandler(kpr.config, kpr.dbpool, kpr.decryptionTriggerChannel)
++	if err != nil {
++		return nil, err
++	}
+ 	return keyper.New(
+ 		&kprconfig.Config{
+ 			InstanceID:           kpr.config.InstanceID,
+@@ -130,6 +122,7 @@ func NewKeyper(kpr *Keyper) (*keyper.KeyperCore, error) {
+ 		},
+ 		kpr.decryptionTriggerChannel,
+ 		keyper.WithDBPool(kpr.dbpool),
++		keyper.WithMessageHandler(handler),
+ 		keyper.NoBroadcastEonPublicKey(),
+ 		keyper.WithEonPublicKeyHandler(kpr.channelNewEonPublicKey),
+ 	)
+diff --git a/rolling-shutter/keyperimpl/primev/newblock.go b/rolling-shutter/keyperimpl/primev/newblock.go
+index 0dd7e00..22a5769 100644
+--- a/rolling-shutter/keyperimpl/primev/newblock.go
++++ b/rolling-shutter/keyperimpl/primev/newblock.go
+@@ -7,9 +7,13 @@ import (
+ )
+ 
+ // TODO: the syncing logic for provider registry to be stripped out of here, as it uses different chain. Adding it here, just for convinience of development of POC.
+-func (k *Keyper) processNewBlock(ctx context.Context, ev *syncevent.LatestBlock) error {
++func (k *Keyper) processNewBlock(ctx context.Context, _ *syncevent.LatestBlock) error {
+ 	if k.providerRegistrySyncer != nil {
+-		if err := k.providerRegistrySyncer.Sync(ctx, ev.Header); err != nil {
++		head, err := k.providerRegistrySyncer.ExecutionClient.HeaderByNumber(ctx, nil)
++		if err != nil {
++			return err
++		}
++		if err := k.providerRegistrySyncer.Sync(ctx, head); err != nil {
+ 			return err
+ 		}
+ 	}
+diff --git a/rolling-shutter/p2p/messaging.go b/rolling-shutter/p2p/messaging.go
+index c082be7..79e1239 100644
+--- a/rolling-shutter/p2p/messaging.go
++++ b/rolling-shutter/p2p/messaging.go
+@@ -168,6 +168,15 @@ func (m *P2PMessaging) AddHandlerFunc(handlerFunc HandlerFunc, protos ...p2pmsg.
+ 	}
+ }
+ 
++type messageAuthorKey struct{}
++
++// MessageAuthor returns the authenticated GossipSub author, which can differ
++// from the peer that forwarded the message.
++func MessageAuthor(ctx context.Context) peer.ID {
++	author, _ := ctx.Value(messageAuthorKey{}).(peer.ID)
++	return author
++}
++
+ func (m *P2PMessaging) addValidatorImpl(valFunc ValidatorFunc, messProto p2pmsg.Message) {
+ 	topic := messProto.Topic()
+ 	handleError := func(err error) {
+@@ -196,7 +205,7 @@ func (m *P2PMessaging) addValidatorImpl(valFunc ValidatorFunc, messProto p2pmsg.
+ 			return invalidResultType
+ 		}
+ 
+-		valid, err := valFunc(ctx, unmshl)
++		valid, err := valFunc(context.WithValue(ctx, messageAuthorKey{}, message.GetFrom()), unmshl)
+ 		if err != nil {
+ 			handleError(err)
+ 		}
+@@ -349,7 +358,7 @@ func (m *P2PMessaging) handle(ctx context.Context, msg *pubsub.Message) error {
+ 			return err
+ 		}
+ 	}
+-	outMsgs, err := m.Handle(ctx, p2pMsg)
++	outMsgs, err := m.Handle(context.WithValue(ctx, messageAuthorKey{}, msg.GetFrom()), p2pMsg)
+ 	if errors.Is(err, ErrNoMessageHandler) {
+ 		log.Info().
+ 			Str("message", p2pMsg.LogInfo()).
+diff --git a/rolling-shutter/p2p/p2p.go b/rolling-shutter/p2p/p2p.go
+index 0387f1d..1d1510a 100644
+--- a/rolling-shutter/p2p/p2p.go
++++ b/rolling-shutter/p2p/p2p.go
+@@ -321,6 +321,7 @@ func createPubSub(
+ 	})
+ 
+ 	pubsubOptions := []pubsub.Option{
++		pubsub.WithMessageSignaturePolicy(pubsub.StrictSign),
+ 		pubsub.WithGossipSubParams(*gossipSubParams),
+ 		pubsub.WithPeerScore(peerScoreParams, peerScoreThresholds),
+ 		pubsub.WithDiscovery(discovery),

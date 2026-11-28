@@ -1,0 +1,44 @@
+# 本地 Shutter + Primev 对照
+
+`scripts/primev-native.sh` 编译并启动固定版本的官方 mev-commit bidder、三个 provider、官方 provider emulator、Rolling Shutter Keyper 和 Shutter + Primev PoC sequencer。Provider emulator 通过官方 gRPC 接受竞价，签名和承诺由各自的原生 provider 生成。实际出块仍由执行链的 builder／出块环境负责。
+
+## 准备本地链与配置
+
+有本地 Foundry 二进制目录及运行中的 Docker 后，可直接用 `setup` 部署和生成配置。
+
+```bash
+scripts/primev-native.sh build runs/primev-native
+scripts/primev-native.sh setup runs/primev-native runs/primev-native-env /path/to/foundry/bin
+scripts/primev-native.sh up runs/primev-native runs/primev-native-env/config
+```
+
+`setup` 启动本地执行链（18546）、结算链（18547）和 PostgreSQL（15432），部署两套合约，注册三个独立 provider 的质押和 BLS key，为 bidder 充值并初始化三个 Keyper 数据库。Anvil 缺少 Primev 的 `0xf0` BLS 预编译，因此先在本地验签，再使用原生 ProviderRegistry 的 `overrideAddBLSKey` 录入公钥。部署地址写入 `ready.json`，本地私钥和配置保存在 devnet 目录。Primev 的辅助 validator 服务使用本地 Beacon 元数据接口。该步骤只发送环境配置交易。
+
+### 手动配置
+
+需要运行中的本地 EVM 执行链、mev-commit 结算链 RPC，以及 PostgreSQL。两条链的 RPC 分别填进执行链和结算链配置。使用 Primev 的 [DeployCore 脚本](https://github.com/primev/mev-commit/blob/79f1e932be5a3bfe7cd6c984be738c2d027e8bad/contracts/scripts/core/DeployCore.s.sol) 部署结算合约，给三个 provider 分别完成 Stake 和 BLS key 注册，并给 bidder 向这三个 provider 充值。使用本地执行链上的 Shutter v2 KeyperSetManager 和 KeyBroadcast，配置并激活本次 Keyper set。每个 Keyper 使用独立的 PostgreSQL 数据库和密钥。Shutter 的本地配置和 Shuttermint 初始化可参照其 [本地部署目录](https://github.com/shutter-network/rolling-shutter/tree/f16acd2fbf8c041ee5ea279ceb54ac6b0b4003a9/play/manual) 和 [Primev Keyper 配置命令](https://github.com/shutter-network/rolling-shutter/blob/f16acd2fbf8c041ee5ea279ceb54ac6b0b4003a9/rolling-shutter/docs/rolling-shutter_primevkeyper_generate-config.md)。
+
+将本地配置放入一个独立目录。
+
+| 文件 | 使用方和关键配置 |
+|---|---|
+| `local.env` | 从同目录的 `local.env.example` 复制。填写本地 bidder 和三个 provider 的签名地址、sequencer 自身的 GossipSub Peer ID、bootstrap multiaddr、执行合约地址。 |
+| `bootnode.yaml`、`bidder.yaml`、`provider-1.yaml` 到 `provider-3.yaml` | 官方 `mev-commit` YAML。分别配置 `priv-key-file`、`data-dir` 和各自的端口。bidder 和 provider 使用同一个本地 `bootnodes`、相同 network secret 和结算合约地址。三个 provider 的 `rpc-port` 对应 `PRIMEV_PROVIDER_GRPC`，并将 `shutter-sequencer-endpoint` 指向 sequencer 的 REST 端口（样例为 `http://127.0.0.1:18080`）。 |
+| `keyper-1.toml` 到 `keyper-3.toml` | 官方 `primevkeyper` TOML。使用各自的数据库和私钥，`InstanceID`、P2P namespace、Shutter 合约地址要与 sequencer 一致。`[Primev]` 内填写结算链 RPC、ProviderRegistry 地址和部署区块。 |
+| `shuttermint.toml`、`shutter-p2p.toml` | 官方 `chain init` 输出的 Tendermint 配置和官方 `p2pnode` 配置。Shuttermint genesis keypers 与执行链 Keyper set 一致。 |
+
+## 启动
+
+在本仓库根目录执行。Go 构建工具可通过 `PRIMEV_GO` 指定。
+
+```bash
+scripts/primev-native.sh build runs/primev-native
+scripts/primev-native.sh initdb runs/primev-native ./local-primev-config
+scripts/primev-native.sh up runs/primev-native ./local-primev-config
+```
+
+`initdb` 使用包含承诺门槛表的新数据库。启动后，待官方 bidder 能发现三个已注册的 provider，且 Shutter 完成 DKG 并发布 eon 公钥，再把已签名交易通过 sequencer 的 `eth_sendRawTransaction` 提交。已释放的交易可经官方 provider API 的 `GetDecryptedTransaction` 取得。
+
+## 解密门槛
+
+Keyper 只接受本地配置指定的签名 GossipSub sequencer。官方 bidder 验证原始 preconfirmation，Keyper 再校验 bidder 和 provider 签名，并对同一个 bid digest、区块、交易顺序和解密 identity 统计三个不同的已配置 provider。重复签名只占一个名额。第三份有效承诺确认后，Keyper 将该批次交给原生 Shutter 门限解密服务。该本地配置以官方 bidder 和指定 sequencer 为承诺数据来源。
