@@ -136,8 +136,22 @@ wait_for_grpc() {
     return 1
 }
 
+wait_for_shuttermint() {
+    local url=$1 pid=$2 attempt
+    for ((attempt=0; attempt<30; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            return 1
+        fi
+        if curl --fail --silent --max-time 1 "${url%/}/status" >/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 up() {
-    local service n i provider_pid
+    local service n i provider_pid shuttermint_pid shuttermint_url
     for service in rolling-shutter mev-commit provider-emulator primev-sequencer; do
         require_binary "$service"
     done
@@ -184,6 +198,13 @@ up() {
     trap 'exit 143' TERM
     start shutter-p2p "$work/bin/rolling-shutter" p2pnode --config "$config/shutter-p2p.toml"
     start shuttermint "$work/bin/rolling-shutter" chain --config "$config/shuttermint.toml"
+    shuttermint_pid=$!
+    shuttermint_url=$(awk -F '["\047]' '/^[[:space:]]*ShuttermintURL[[:space:]]*=/ { print $2; exit }' \
+        "$config/keyper-1.toml")
+    if [[ -n $shuttermint_url ]] && ! wait_for_shuttermint "$shuttermint_url" "$shuttermint_pid"; then
+        printf 'Shuttermint RPC never became ready. See %s.\n' "$logs/shuttermint.log" >&2
+        exit 1
+    fi
     start bootnode "$work/bin/mev-commit" --config "$config/bootnode.yaml" --peer-type bootnode
     start bidder "$work/bin/mev-commit" --config "$config/bidder.yaml" --peer-type bidder \
         --provider-whitelist "$PRIMEV_PROVIDER_ADDRESSES"

@@ -21,8 +21,30 @@ index 67f0042..b452429 100644
  		Handler: mux,
  	}
  
+diff --git a/sequencer/bidder/bidder.go b/sequencer/bidder/bidder.go
+index 05e54b7..5787033 100644
+--- a/sequencer/bidder/bidder.go
++++ b/sequencer/bidder/bidder.go
+@@ -25,6 +25,7 @@ const (
+ type BidManager struct {
+ 	txStore     *txstore.TransactionStore
+ 	slashAmount string
++	MaxOrders   int // Zero uses all eligible orders.
+ }
+ 
+ func NewBidManager(txStore *txstore.TransactionStore) *BidManager {
+@@ -60,6 +61,9 @@ func (bm *BidManager) CreateBidFromInitTransactions(blockNumber uint64) (*bidder
+ 	blockedTransaction := make([]common.Hash, 0)
+ 	for _, tx := range initTransactions {
+ 		if tx.EncryptedTx.MaxInclusionWindow >= blockNumber {
++			if bm.MaxOrders > 0 && len(transactionsForBid) == bm.MaxOrders {
++				continue
++			}
+ 			transactionsForBid = append(transactionsForBid, tx)
+ 			hashesForBid = append(hashesForBid, common.BytesToHash(tx.EncryptedTx.TxHash))
+ 		} else {
 diff --git a/sequencer/main.go b/sequencer/main.go
-index b36400a..7e5d820 100644
+index b36400a..a4868b3 100644
 --- a/sequencer/main.go
 +++ b/sequencer/main.go
 @@ -5,6 +5,7 @@ import (
@@ -41,7 +63,63 @@ index b36400a..7e5d820 100644
  
  	"primev-poc/api"
  	"primev-poc/bidder"
-@@ -196,8 +198,8 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+@@ -46,16 +48,18 @@ type SequencerConfig struct {
+ 	KeyperSetManagerAddress string
+ 	KeyBroadcastAddress     string
+ 	VerificationInterval    time.Duration
++	MaxBidOrders            int
+ }
+ 
+ type Sequencer struct {
+-	txStore    *txstore.TransactionStore
+-	grpcAddr   string
+-	instanceId uint64
+-	p2p        *primevp2p.P2P
+-	rpcServer  *rpc.RPCServer
+-	restAPI    *api.RestAPI
+-	verifier   *transaction_verifier.TransactionVerifier
++	txStore      *txstore.TransactionStore
++	grpcAddr     string
++	instanceId   uint64
++	maxBidOrders int
++	p2p          *primevp2p.P2P
++	rpcServer    *rpc.RPCServer
++	restAPI      *api.RestAPI
++	verifier     *transaction_verifier.TransactionVerifier
+ }
+ 
+ func main() {
+@@ -126,13 +130,14 @@ func runSequencer() error {
+ 	}
+ 
+ 	sequencer := &Sequencer{
+-		txStore:    txStore,
+-		grpcAddr:   config.GrpcAddr,
+-		instanceId: config.InstanceId,
+-		p2p:        p2p,
+-		rpcServer:  rpcServer,
+-		restAPI:    restAPI,
+-		verifier:   verifier,
++		txStore:      txStore,
++		grpcAddr:     config.GrpcAddr,
++		instanceId:   config.InstanceId,
++		maxBidOrders: config.MaxBidOrders,
++		p2p:          p2p,
++		rpcServer:    rpcServer,
++		restAPI:      restAPI,
++		verifier:     verifier,
+ 	}
+ 
+ 	ctx, cancel := context.WithCancel(context.Background())
+@@ -153,6 +158,7 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+ 	zlog.Info().Msg("Starting sequencer core module")
+ 
+ 	bidManager := bidder.NewBidManager(s.txStore)
++	bidManager.MaxOrders = s.maxBidOrders
+ 
+ 	go func() {
+ 		zlog.Info().Msg("Sequencer core module running")
+@@ -196,8 +202,8 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
  						Str("slash_amount", bid.SlashAmount).
  						Msg("Bid created")
  
@@ -52,7 +130,7 @@ index b36400a..7e5d820 100644
  					cancel()
  					if err != nil || len(commitments) == 0 {
  						zlog.Error().Err(err).Msg("Failed to submit bid to gRPC server")
-@@ -213,14 +215,19 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+@@ -213,14 +219,19 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
  					zlog.Debug().Int("commitment_count", len(commitments)).Msg("Received commitments from gRPC server")
  
  					for _, c := range commitments {
@@ -74,7 +152,7 @@ index b36400a..7e5d820 100644
  							InstanceId:           s.instanceId,
  							TxHashes:             c.GetTxHashes(),
  							BidAmount:            c.GetBidAmount(),
-@@ -237,6 +244,7 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
+@@ -237,6 +248,7 @@ func (s *Sequencer) Start(ctx context.Context, runner service.Runner) error {
  							SlashAmount:          c.GetSlashAmount(),
  							Identities:           identityPrefixes,
  						})
@@ -82,7 +160,7 @@ index b36400a..7e5d820 100644
  						if err != nil {
  							zlog.Error().Err(err).Msg("Failed to send commitment to keypers")
  							continue
-@@ -369,6 +377,11 @@ func readFromEnv() (*SequencerConfig, error) {
+@@ -369,6 +381,11 @@ func readFromEnv() (*SequencerConfig, error) {
  		return nil, fmt.Errorf("failed to parse p2p environment: %w", err)
  	}
  	p2pConfig.Environment = env.Environment(p2pEnviroment)
@@ -94,6 +172,25 @@ index b36400a..7e5d820 100644
  	p2pConfig.DiscoveryNamespace = getEnvOrDefault("P2P_DISCOVERY_NAMESPACE", "primev-poc")
  
  	verificationInterval := getEnvOrDefault("VERIFICATION_INTERVAL", "10s")
+@@ -377,6 +394,11 @@ func readFromEnv() (*SequencerConfig, error) {
+ 		return nil, fmt.Errorf("failed to parse VERIFICATION_INTERVAL: %w", err)
+ 	}
+ 
++	maxBidOrders, err := strconv.Atoi(getEnvOrDefault("PRIMEV_MAX_BID_ORDERS", "0"))
++	if err != nil || maxBidOrders < 0 {
++		return nil, fmt.Errorf("PRIMEV_MAX_BID_ORDERS must be a nonnegative integer")
++	}
++
+ 	return &SequencerConfig{
+ 		RpcPort:                 rpcPort,
+ 		ApiPort:                 apiPort,
+@@ -388,5 +410,6 @@ func readFromEnv() (*SequencerConfig, error) {
+ 		KeyperSetManagerAddress: keyperSetManagerAddress,
+ 		KeyBroadcastAddress:     keyBroadcastAddress,
+ 		VerificationInterval:    interval,
++		MaxBidOrders:            maxBidOrders,
+ 	}, nil
+ }
 diff --git a/sequencer/rpc/server.go b/sequencer/rpc/server.go
 index 051a9ef..3e455c3 100644
 --- a/sequencer/rpc/server.go

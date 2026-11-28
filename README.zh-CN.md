@@ -2,9 +2,13 @@
 
 [English](README.md) · **简体中文** · [协议说明](docs/LIVE_PROTOCOL.zh-CN.md)
 
-Pinomarket 是一个 Go 研究原型，用于排序加密市场订单。CometBFT 先锁定本批订单及其执行顺序，验证节点随后释放解密份额。中继收齐委员会签名后，把整批提交给 Anvil 上的 Solidity 市场合约。
+**已在本地 Anvil 完成端到端 EVM 验证。** Pinomarket 直接组批、共同登记和 Shutter + Primev 对照共完成 27 次满批运行，126 批共成交 864 单。每批 8 单时，三条路径的平均成交吞吐分别为 **1.43、0.47、0.80 单/秒**，每单平均等待分别为 **5.59、17.04、10.05 秒**。客户端等上一批全部成交后才发下一批。
 
-**已在本地 Anvil 验证** — Pinomarket 的直接组批和共同登记，以及原生 Shutter + Primev 对照，各完成一笔买单。三笔都花费 100 单位、买入 99 单位资产。当前已验证从提交到执行的链路，吞吐、延迟和公平性的对比实验待跑。
+[满批实验方法](docs/experiments/full-batch/method.md) · [三条曲线](docs/experiments/full-batch/batch-curves.png) · [汇总 CSV](docs/experiments/full-batch/curves.csv) · [逐次运行数据](docs/experiments/full-batch/verified-runs.json)
+
+**下一轮持续来单实验（待执行）**固定发单速率，改变每批上限，测量实际成交吞吐、用户等待和队列积压。执行同学可按说明核对每轮的参数、计时边界和交付图表。[实验说明](docs/OPEN_LOOP_EXPERIMENT.zh-CN.md)
+
+Pinomarket 是一个 Go 研究原型，用于排序加密市场订单。CometBFT 先锁定本批订单及其执行顺序，验证节点随后释放解密份额。中继收齐委员会签名后，把整批提交给 Anvil 上的 Solidity 市场合约。
 
 ## 仓库里的三条路径
 

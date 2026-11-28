@@ -2,9 +2,13 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Protocol guide](docs/LIVE_PROTOCOL.md)
 
-Pinomarket is a Go research prototype for ordering encrypted market orders. CometBFT locks a batch and its execution order before validators release decryption shares. A relay then submits the committee-signed batch to a Solidity market on Anvil.
+**End-to-end EVM execution verified on local Anvil.** Pinomarket direct batching, common registration and the Shutter + Primev comparison completed 864 swaps across 126 full batches in 27 runs. At eight orders per batch, the three paths averaged **1.43, 0.47 and 0.80 swaps/s**, respectively. Mean order latency was **5.59, 17.04 and 10.05 seconds**, respectively. The client waited for every swap in a batch before submitting the next batch.
 
-**Local verification** — both Pinomarket modes and the native Shutter + Primev comparison completed one buy each on Anvil. Each buy spent 100 units and received 99 units of asset. These runs verified the submission-to-execution paths. Comparative throughput, latency and fairness experiments remain pending.
+[Full-batch methodology (Chinese)](docs/experiments/full-batch/method.md) · [Throughput and latency curves](docs/experiments/full-batch/batch-curves.png) · [Summary CSV](docs/experiments/full-batch/curves.csv) · [Per-run data](docs/experiments/full-batch/verified-runs.json)
+
+**Planned open-loop experiment.** At each fixed arrival rate, vary the batch limit and measure completed swaps per second, time from arrival to execution, and queue growth. The plan specifies the workload, measurement window and figures for each run. [Experiment instructions (Chinese)](docs/OPEN_LOOP_EXPERIMENT.zh-CN.md)
+
+Pinomarket is a Go research prototype for ordering encrypted market orders. CometBFT locks a batch and its execution order before validators release decryption shares. A relay then submits the committee-signed batch to a Solidity market on Anvil.
 
 ## Protocols in this repository
 

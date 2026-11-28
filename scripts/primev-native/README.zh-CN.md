@@ -39,6 +39,8 @@ scripts/primev-native.sh up runs/primev-native ./local-primev-config
 
 `initdb` 使用包含承诺门槛表的新数据库。启动后，待官方 bidder 能发现三个已注册的 provider，且 Shutter 完成 DKG 并发布 eon 公钥，再把已签名交易通过 sequencer 的 `eth_sendRawTransaction` 提交。已释放的交易可经官方 provider API 的 `GetDecryptedTransaction` 取得。
 
+若已用旧补丁构建，请先在新的工作目录执行构建。容量预跑可用 `PRIMEV_MAX_BID_ORDERS=4 scripts/primev-native.sh up runs/primev-native ./local-primev-config` 启动。每个 bid 最多取 4 单，余单留待后续 bid，低负载时允许小于 4 单。保留上游 sequencer 每 10 秒尝试发 bid 的节奏。变量省略或填 `0` 时使用上游的组批行为。
+
 ## 发一笔交易并查看 EVM 回执
 
 用 `cast`、`curl` 和 `jq` 在另一个终端做就绪检查。以下命令使用自动部署的默认端口和目录。等待 bidder 返回三个有效 provider，且链上的 eon 公钥返回非空字节。
