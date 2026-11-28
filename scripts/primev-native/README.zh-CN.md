@@ -39,6 +39,42 @@ scripts/primev-native.sh up runs/primev-native ./local-primev-config
 
 `initdb` 使用包含承诺门槛表的新数据库。启动后，待官方 bidder 能发现三个已注册的 provider，且 Shutter 完成 DKG 并发布 eon 公钥，再把已签名交易通过 sequencer 的 `eth_sendRawTransaction` 提交。已释放的交易可经官方 provider API 的 `GetDecryptedTransaction` 取得。
 
+## 发一笔交易并查看 EVM 回执
+
+用 `cast`、`curl` 和 `jq` 在另一个终端做就绪检查。以下命令使用自动部署的默认端口和目录。等待 bidder 返回三个有效 provider，且链上的 eon 公钥返回非空字节。
+
+```bash
+DEVNET=runs/primev-native-env
+EXEC=http://127.0.0.1:18546
+SEQ=http://127.0.0.1:18545
+PROVIDER=http://127.0.0.1:13623
+
+curl -fsS http://127.0.0.1:13523/v1/bidder/get_valid_providers | jq '.validProviders'
+KEY_BROADCAST=$(jq -r '.shutter.KeyBroadcast' "$DEVNET/ready.json")
+EON=$(jq -r '.shutter_eon' "$DEVNET/ready.json")
+cast call --rpc-url "$EXEC" "$KEY_BROADCAST" 'getEonKey(uint64)(bytes)' "$EON"
+```
+
+准备一笔为执行链签名的有效交易，保存为一行十六进制文本 `signed-tx.hex`。如果要复现买单，用已加入 `DirectMarket` 的本地账户签署 `swap(true, 100, 90)`。向 sequencer 提交后记录交易哈希。
+
+```bash
+SIGNED_TX=$(tr -d '\r\n' < signed-tx.hex)
+TX_HASH=$(cast rpc --rpc-url "$SEQ" eth_sendRawTransaction "$SIGNED_TX" | jq -er .)
+printf '%s\n' "$TX_HASH"
+```
+
+等同一笔竞价收齐三家承诺并完成门限解密，再查询 provider API。接口返回 `decryptedTransaction` 后，核对原始交易的哈希，再由本地中继提交到执行链。
+
+```bash
+RELEASED=$(curl -fsSG "$PROVIDER/v1/provider/get_decrypted_transaction" \
+  --data-urlencode "tx_hash=${TX_HASH#0x}" | jq -er '.decryptedTransaction | select(length > 0)')
+RAW="0x${RELEASED#0x}"
+[ "$(cast keccak "$RAW")" = "$TX_HASH" ] && cast publish --rpc-url "$EXEC" "$RAW"
+cast receipt --rpc-url "$EXEC" "$TX_HASH"
+```
+
+回执中的 `status`、`blockNumber` 和 `transactionIndex` 分别用于核对执行结果、承诺区块和交易位置。验收承诺区块时，本地单笔验证由脚本控制 Anvil 出块。默认定时出块时，手动转发可能错过目标区块。Ethereum builder 交付与 oracle 履约结算仍待联调。
+
 ## 解密门槛
 
 Keyper 只接受本地配置指定的签名 GossipSub sequencer。官方 bidder 验证原始 preconfirmation，Keyper 再校验 bidder 和 provider 签名，并对同一个 bid digest、区块、交易顺序和解密 identity 统计三个不同的已配置 provider。重复签名只占一个名额。第三份有效承诺确认后，Keyper 将该批次交给原生 Shutter 门限解密服务。该本地配置以官方 bidder 和指定 sequencer 为承诺数据来源。
