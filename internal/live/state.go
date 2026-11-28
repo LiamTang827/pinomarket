@@ -29,10 +29,11 @@ func (r Round) HasList(node string) bool {
 }
 
 type Registration struct {
-	Round  int         `json:"round"`
-	Height int64       `json:"height"`
-	Lists  []FinalList `json:"selected_lists"`
-	Items  []string    `json:"ordered_ids"`
+	DirectCertificates []DirectCertificate `json:"direct_certificates,omitempty"`
+	Round              int                 `json:"round"`
+	Height             int64               `json:"height"`
+	Lists              []FinalList         `json:"selected_lists"`
+	Items              []string            `json:"ordered_ids"`
 }
 type Lock struct {
 	Number int                                    `json:"number"`
@@ -94,6 +95,18 @@ func decode(t SignedTx, v any) error { return json.Unmarshal(t.Payload, v) }
 // Apply is deterministic and runs identically in all validators. Rejected
 // transactions must not mutate s: callers apply each transaction to a clone.
 func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
+	if m.Policy.DirectBatch {
+		switch t.Type {
+		case "list", "register", "lock", "evidence":
+			return errors.New("legacy registration transaction in direct-batch mode")
+		case "direct_lock":
+			var candidate DirectCandidate
+			if err := decode(t, &candidate); err != nil {
+				return err
+			}
+			return s.applyDirectLock(m, candidate, height)
+		}
+	}
 	switch t.Type {
 	case "open":
 		if s.Round != nil && !s.Round.Registered {
@@ -108,6 +121,11 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 		}
 		if err := decode(t, &request); err != nil || request.Round != round {
 			return errors.New("open round replay/mismatch")
+		}
+		if m.Policy.DirectBatch {
+			// The admission epoch stays open while successive batches settle.
+			s.Round = &Round{Number: round, OpenHeight: height, CloseHeight: height + m.Policy.WindowBlocks}
+			return nil
 		}
 		free := m.Policy.QueueCapacity - len(s.Queue)
 		if free < 0 {
@@ -138,7 +156,12 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 		if err := decode(t, &request); err != nil || request.Round != r.Number {
 			return errors.New("registration round replay/mismatch")
 		}
-		selected := append([]FinalList{}, r.Lists[:m.Policy.Quorum]...)
+		listCount := len(r.Lists)
+		if !m.Policy.RegisterAllLists {
+			// Use the original rule when replaying an older network manifest.
+			listCount = m.Policy.Quorum
+		}
+		selected := append([]FinalList{}, r.Lists[:listCount]...)
 		packets := map[string]Packet{}
 		refs := map[string]map[string]bool{}
 		for _, l := range selected {
@@ -185,12 +208,7 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 		count := min(m.Policy.ServiceCapacity, len(s.Queue))
 		ids := append([]string{}, s.Queue[:count]...)
 		number := len(s.Services) + 1
-		s.Active = &Lock{Number: number, Height: height, Items: ids, Shares: map[string][]threshold.DecryptionShare{}}
-		s.Active.ID = Hash(struct {
-			Context string
-			Number  int
-			Items   []string
-		}{m.Context, number, ids})
+		s.Active = newServiceLock(m, number, height, ids)
 	case "shares":
 		var batch ShareBatch
 		if err := decode(t, &batch); err != nil {
@@ -244,7 +262,7 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 			}
 			s.Openings = append(s.Openings, opened)
 			if m.Policy.EVM {
-				s.Results = append(s.Results, protocol.Result{Order: opened.Order.Ref(), Status: "awaiting_evm"})
+				s.Results = append(s.Results, evmOpeningResult(m, opened.Order))
 			} else {
 				s.Results = append(s.Results, s.Market.Execute(opened.Order))
 			}
@@ -252,6 +270,9 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 		s.Queue = s.Queue[len(lock.Items):]
 		s.Services = append(s.Services, *lock)
 		s.Active = nil
+		if m.Policy.DirectBatch {
+			s.Round.CloseHeight = height + m.Policy.WindowBlocks
+		}
 	case "evidence":
 		var e Evidence
 		if err := decode(t, &e); err != nil {
@@ -271,6 +292,15 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 	}
 	return nil
 }
+func newServiceLock(m Manifest, number int, height int64, ids []string) *Lock {
+	id := Hash(struct {
+		Context string
+		Number  int
+		Items   []string
+	}{m.Context, number, ids})
+	return &Lock{Number: number, Height: height, ID: id, Items: ids, Shares: map[string][]threshold.DecryptionShare{}}
+}
+
 func Contains(xs []string, x string) bool {
 	for _, a := range xs {
 		if a == x {

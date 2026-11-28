@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/LiamTang827/pinomarket/protocol"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -26,7 +28,17 @@ const batchABI = `[
 			{"type":"address","name":"trader"},{"type":"bool","name":"buy"},
 			{"type":"uint256","name":"amountIn"},{"type":"uint256","name":"minOut"},
 			{"type":"uint256","name":"nonce"}]},
-		{"type":"bytes[]","name":"signatures"}],"outputs":[]}
+		{"type":"bytes[]","name":"signatures"}],"outputs":[]},
+	{"type":"function","name":"nextBatch","stateMutability":"view","inputs":[],"outputs":[{"type":"uint256"}]},
+	{"type":"event","name":"BatchExecuted","inputs":[
+		{"name":"number","type":"uint256","indexed":true},
+		{"name":"lockId","type":"bytes32","indexed":true}]},
+	{"type":"event","name":"Swapped","inputs":[
+		{"name":"trader","type":"address","indexed":true},{"name":"buy","type":"bool"},
+		{"name":"amountIn","type":"uint256"},{"name":"amountOut","type":"uint256"}]},
+	{"type":"event","name":"OrderSkipped","inputs":[
+		{"name":"trader","type":"address","indexed":true},{"name":"nonce","type":"uint256","indexed":true},
+		{"name":"reason","type":"uint8"}]}
 ]`
 
 var executorABI = func() abi.ABI {
@@ -85,8 +97,46 @@ func evmListing(listing string) (int64, common.Address, error) {
 	return 0, common.Address{}, errors.New("expected evm:<positive chain id>:<contract address>")
 }
 
+func validateEVMListingPolicy(enabled bool, listing string) error {
+	if listing == "" {
+		return nil
+	}
+	if !enabled {
+		return errors.New("-evm-listing requires -evm")
+	}
+	_, _, err := evmListing(listing)
+	return err
+}
+
+func validateEVMOrder(m Manifest, o protocol.Order) (int64, common.Address, error) {
+	chain, contract, err := evmListing(o.Listing)
+	if err != nil {
+		return 0, common.Address{}, fmt.Errorf("order %s: %w", o.Ref(), err)
+	}
+	if o.Quantity <= 0 || o.Limit < 0 || o.Nonce < 0 || (o.Kind != "buy" && o.Kind != "sell") {
+		return 0, common.Address{}, fmt.Errorf("order %s requires buy or sell, positive quantity and nonnegative limit and nonce", o.Ref())
+	}
+	if m.Policy.EVMListing != "" {
+		boundChain, boundContract, err := evmListing(m.Policy.EVMListing)
+		if err != nil || chain != boundChain || contract != boundContract {
+			return 0, common.Address{}, fmt.Errorf("order %s targets a different EVM market", o.Ref())
+		}
+	}
+	return chain, contract, nil
+}
+
 func evmTrader(m Manifest, owner string) common.Address {
 	return common.BytesToAddress(crypto.Keccak256(m.Users[owner]))
+}
+
+func evmOpeningResult(m Manifest, o protocol.Order) protocol.Result {
+	result := protocol.Result{Order: o.Ref(), Status: "awaiting_evm"}
+	if m.Policy.EVMListing != "" {
+		if _, _, err := validateEVMOrder(m, o); err != nil {
+			result.Status = "invalid_evm_order"
+		}
+	}
+	return result
 }
 
 func evmConfig(m Manifest) any {
@@ -98,7 +148,11 @@ func evmConfig(m Manifest) any {
 	for _, peer := range m.Peers {
 		signers = append(signers, common.HexToAddress(peer.EVMAddress))
 	}
-	return map[string]any{"signers": signers, "traders": traders, "quorum": m.Policy.Quorum}
+	config := map[string]any{"signers": signers, "traders": traders, "quorum": m.Policy.Quorum}
+	if m.Policy.EVMListing != "" {
+		config["listing"] = m.Policy.EVMListing
+	}
+	return config
 }
 
 type evmVote struct {
@@ -133,17 +187,36 @@ func (n *liveNode) signEVMBatch(w http.ResponseWriter, r *http.Request) {
 func deriveEVMVote(m Manifest, s *State, number int, key *ecdsa.PrivateKey) (evmVote, error) {
 	lock := s.Services[number-1]
 	b := EVMBatch{Number: number, LockID: common.HexToHash(lock.ID)}
+	bound := m.Policy.EVMListing != ""
+	if bound {
+		var err error
+		b.ChainID, b.Contract, err = evmListing(m.Policy.EVMListing)
+		if err != nil {
+			return evmVote{}, err
+		}
+	}
 	started := time.Now()
 	for _, id := range lock.Items {
-		p := s.Orders[id]
+		p, ok := s.Orders[id]
+		if !ok {
+			return evmVote{}, fmt.Errorf("locked packet %s is missing", id)
+		}
 		opened, err := OpenPacket(m, p, appendSharesSorted(lock.Shares[id]))
-		if err != nil {
-			return evmVote{}, fmt.Errorf("locked packet %s: %w", id, err)
+		var chain int64
+		var contract common.Address
+		if err == nil {
+			chain, contract, err = validateEVMOrder(m, opened.Order)
 		}
 		o := opened.Order
-		chain, contract, err := evmListing(o.Listing)
-		if err != nil || o.Quantity <= 0 || o.Limit < 0 || (o.Kind != "buy" && o.Kind != "sell") {
-			return evmVote{}, fmt.Errorf("order %s has invalid EVM fields", o.Ref())
+		if err != nil {
+			if !bound {
+				return evmVote{}, fmt.Errorf("locked packet %s: %w", id, err)
+			}
+			// The committed packet authorizes its owner and nonce. Zero input
+			// records the rejected payload without moving market balances.
+			b.Orders = append(b.Orders, EVMOrder{Trader: evmTrader(m, p.Header.Owner),
+				AmountIn: new(big.Int), MinOut: new(big.Int), Nonce: big.NewInt(int64(p.Header.Nonce))})
+			continue
 		}
 		if b.ChainID != 0 && (b.ChainID != chain || b.Contract != contract) {
 			return evmVote{}, errors.New("a service batch must target a single EVM chain and contract")
@@ -170,7 +243,7 @@ func elapsedMS(start time.Time) float64 {
 	return float64(time.Since(start)) / float64(time.Millisecond)
 }
 
-func (b EVMBatch) validate(number, capacity int) error {
+func (b EVMBatch) validate(number, capacity int, bound bool) error {
 	if b.Number != number || b.ChainID <= 0 || b.Contract == (common.Address{}) ||
 		b.LockID == (common.Hash{}) || len(b.Orders) == 0 || len(b.Orders) > capacity {
 		return errors.New("invalid batch envelope")
@@ -178,14 +251,36 @@ func (b EVMBatch) validate(number, capacity int) error {
 	for _, order := range b.Orders {
 		if order.Trader == (common.Address{}) || order.AmountIn == nil || order.MinOut == nil || order.Nonce == nil ||
 			!order.AmountIn.IsInt64() || !order.MinOut.IsInt64() || !order.Nonce.IsInt64() ||
-			order.AmountIn.Sign() <= 0 || order.MinOut.Sign() < 0 || order.Nonce.Sign() < 0 {
+			order.AmountIn.Sign() < 0 || order.MinOut.Sign() < 0 || order.Nonce.Sign() < 0 ||
+			(order.AmountIn.Sign() == 0 && (!bound || order.Buy || order.MinOut.Sign() != 0)) {
 			return errors.New("invalid batch order")
 		}
 	}
 	return nil
 }
 
-func fetchEVMBatch(ctx context.Context, m Manifest, number int) (any, error) {
+type evmBatchCertificate struct {
+	EVMBatch
+	Digest     common.Hash                   `json:"digest"`
+	Signatures []hexutil.Bytes               `json:"signatures"`
+	Signers    []string                      `json:"signers"`
+	Calldata   hexutil.Bytes                 `json:"calldata"`
+	GoTimings  map[string]map[string]float64 `json:"go_timings"`
+}
+
+var errEVMQuorumPending = errors.New("EVM signature quorum still pending")
+
+func fetchEVMBatch(ctx context.Context, m Manifest, number int) (*evmBatchCertificate, error) {
+	bound := m.Policy.EVMListing != ""
+	var chain int64
+	var contract common.Address
+	if bound {
+		var err error
+		chain, contract, err = evmListing(m.Policy.EVMListing)
+		if err != nil {
+			return nil, err
+		}
+	}
 	type response struct {
 		peer Peer
 		vote evmVote
@@ -207,15 +302,31 @@ func fetchEVMBatch(ctx context.Context, m Manifest, number int) (any, error) {
 	}
 	groups := make(map[common.Hash]*certificate)
 	failures := make(map[string]string)
+	retryable := 0
 	for range m.Peers {
-		result := <-responses
+		var result response
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case result = <-responses:
+		}
 		if result.err != nil {
 			failures[result.peer.ID] = result.err.Error()
+			var status *httpStatusError
+			var transport *url.Error
+			if (errors.As(result.err, &status) && (status.code == http.StatusConflict || status.code >= 500)) ||
+				errors.As(result.err, &transport) {
+				retryable++
+			}
 			continue
 		}
 		v := result.vote
-		if v.Batch.validate(number, m.Policy.ServiceCapacity) != nil || len(v.Signature) != crypto.SignatureLength || (v.Signature[64] != 27 && v.Signature[64] != 28) {
+		if v.Batch.validate(number, m.Policy.ServiceCapacity, bound) != nil || len(v.Signature) != crypto.SignatureLength || (v.Signature[64] != 27 && v.Signature[64] != 28) {
 			failures[result.peer.ID] = "invalid batch response"
+			continue
+		}
+		if bound && (v.Batch.ChainID != chain || v.Batch.Contract != contract) {
+			failures[result.peer.ID] = "batch targets a different EVM market"
 			continue
 		}
 		digest, err := v.Batch.digest()
@@ -239,7 +350,9 @@ func fetchEVMBatch(ctx context.Context, m Manifest, number int) (any, error) {
 		cert.signatures = append(cert.signatures, v.Signature)
 		cert.timings[result.peer.ID] = map[string]float64{"open_ms": v.OpenMS, "sign_ms": v.SignMS}
 	}
+	largestGroup := 0
 	for digest, cert := range groups {
+		largestGroup = max(largestGroup, len(cert.signatures))
 		if len(cert.signatures) < m.Policy.Quorum {
 			continue
 		}
@@ -253,14 +366,13 @@ func fetchEVMBatch(ctx context.Context, m Manifest, number int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return struct {
-			EVMBatch
-			Digest     common.Hash                   `json:"digest"`
-			Signatures []hexutil.Bytes               `json:"signatures"`
-			Signers    []string                      `json:"signers"`
-			Calldata   hexutil.Bytes                 `json:"calldata"`
-			GoTimings  map[string]map[string]float64 `json:"go_timings"`
-		}{b, digest, sigs, cert.signers[:m.Policy.Quorum], calldata, cert.timings}, nil
+		return &evmBatchCertificate{
+			EVMBatch: b, Digest: digest, Signatures: sigs, Signers: cert.signers[:m.Policy.Quorum],
+			Calldata: calldata, GoTimings: cert.timings,
+		}, nil
+	}
+	if largestGroup+retryable >= m.Policy.Quorum {
+		return nil, fmt.Errorf("%w for batch %d (%v)", errEVMQuorumPending, number, failures)
 	}
 	return nil, fmt.Errorf("no matching EVM signature quorum for batch %d (%v)", number, failures)
 }

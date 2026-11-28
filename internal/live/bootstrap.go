@@ -17,17 +17,35 @@ import (
 )
 
 type InitOptions struct {
+	DirectBatch                                                         bool
 	Nodes, Threshold, QueueCapacity, ServiceCapacity, BasePort, APIPort int
 	WindowBlocks                                                        int64
 	BlockInterval                                                       time.Duration
 	Ordering                                                            string
 	Ingress                                                             string
 	EVM                                                                 bool
+	EVMListing                                                          string
 	Aion                                                                *AionPolicy
 }
 
 func InitNetwork(dir string, o InitOptions) (Manifest, error) {
-	if err := (Policy{Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion}).validateOrdering(); err != nil {
+	if err := validateEVMListingPolicy(o.EVM, o.EVMListing); err != nil {
+		return Manifest{}, err
+	}
+	if o.DirectBatch {
+		if o.Ingress == "" {
+			o.Ingress = IngressSoftware
+		}
+		if o.ServiceCapacity == 0 {
+			o.ServiceCapacity = 10
+		}
+		if (o.Ordering != "" && o.Ordering != OrderingIdentity && o.Ordering != OrderingIngressRank) || o.Aion != nil {
+			return Manifest{}, errors.New("direct batches use signed ingress observations for ordering")
+		}
+		o.Ordering = OrderingIngressRank
+		o.QueueCapacity = 0
+	}
+	if err := (Policy{DirectBatch: o.DirectBatch, Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion}).validateOrdering(); err != nil {
 		return Manifest{}, err
 	}
 	if o.Ingress != "" && o.Ingress != IngressSoftware {
@@ -66,7 +84,7 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 		return Manifest{}, err
 	}
 	f := (o.Nodes - 1) / 3
-	m := Manifest{Version: Domain, Session: session, Policy: Policy{Nodes: o.Nodes, Faults: f, Quorum: o.Nodes - f, Threshold: o.Threshold, QueueCapacity: o.QueueCapacity, ServiceCapacity: o.ServiceCapacity, WindowBlocks: o.WindowBlocks, Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion, EVM: o.EVM}, Users: map[string][]byte{}, Crypto: public}
+	m := Manifest{Version: Domain, Session: session, Policy: Policy{DirectBatch: o.DirectBatch, Nodes: o.Nodes, Faults: f, Quorum: o.Nodes - f, Threshold: o.Threshold, QueueCapacity: o.QueueCapacity, ServiceCapacity: o.ServiceCapacity, WindowBlocks: o.WindowBlocks, Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion, EVM: o.EVM, EVMListing: o.EVMListing, RegisterAllLists: !o.DirectBatch}, Users: map[string][]byte{}, Crypto: public}
 	private := make([]ed25519.PrivateKey, o.Nodes)
 	ingressPrivate := make([]ed25519.PrivateKey, o.Nodes)
 	evmPrivate := make([][]byte, o.Nodes)

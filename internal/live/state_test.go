@@ -21,16 +21,25 @@ type liveTestFixture struct {
 
 func newLiveTestFixture(t *testing.T) liveTestFixture {
 	t.Helper()
-	crypto, shares, err := threshold.RunLocalDKG(901, 4, 3)
+	return newLiveTestFixtureWithPolicy(t, Policy{
+		Nodes: 4, Faults: 1, Quorum: 3, Threshold: 3,
+		QueueCapacity: 8, ServiceCapacity: 2, WindowBlocks: 3,
+		RegisterAllLists: true,
+	})
+}
+
+func newLiveTestFixtureWithPolicy(t *testing.T, policy Policy) liveTestFixture {
+	t.Helper()
+	crypto, shares, err := threshold.RunLocalDKG(901, policy.Nodes, policy.Threshold)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := liveTestFixture{manifest: Manifest{
 		Version: Domain, Session: "test-session",
-		Policy: Policy{Nodes: 4, Faults: 1, Quorum: 3, Threshold: 3, QueueCapacity: 8, ServiceCapacity: 2, WindowBlocks: 3},
+		Policy: policy,
 		Users:  make(map[string][]byte), Crypto: crypto,
 	}, users: make(map[string]ed25519.PrivateKey), secrets: shares}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < policy.Nodes; i++ {
 		pub, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -478,5 +487,48 @@ func TestLiveStateSignedCommandReplayBindings(t *testing.T) {
 	s = f.mustApply(t, s, 0, "register", nil, 18)
 	if len(s.Services) != 2 || len(s.Results) != 2 || s.Round.Number != 2 || !s.Round.Registered {
 		t.Fatal("fresh commands failed after signed replay attempts")
+	}
+}
+
+func TestLiveRegistrationIncludesEveryConfirmedList(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		allLists   bool
+		wantLists  int
+		wantOrders int
+	}{
+		{name: "new_network", allLists: true, wantLists: 5, wantOrders: 7},
+		{name: "legacy_replay", allLists: false, wantLists: 4, wantOrders: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLiveTestFixtureWithPolicy(t, Policy{
+				Nodes: 5, Faults: 1, Quorum: 4, Threshold: 3,
+				QueueCapacity: 30, ServiceCapacity: 7, WindowBlocks: 3,
+				RegisterAllLists: tc.allLists,
+			})
+			s := f.mustApply(t, NewState(f.manifest), 0, "open", nil, 1)
+			var repeated []Packet
+			for nonce := 0; nonce < 6; nonce++ {
+				repeated = append(repeated, f.packet(t, 1, "bob", nonce))
+			}
+			var lists []FinalList
+			for i := 0; i < 4; i++ {
+				lists = append(lists, f.list(i, 1, repeated...))
+			}
+			alice := f.packet(t, 1, "alice", 0)
+			lists = append(lists, f.list(4, 1, alice))
+			s = f.register(t, s, 1, 5, lists...)
+			if len(s.Registrations[0].Lists) != tc.wantLists || len(s.Queue) != tc.wantOrders ||
+				Contains(s.Queue, alice.ID()) != tc.allLists {
+				t.Fatal("registration did not apply the manifest's list selection rule")
+			}
+			s = f.serve(t, s, 7)
+			if len(s.Queue) != 0 || len(s.Openings) != tc.wantOrders {
+				t.Fatal("registered ciphertexts did not all pass through threshold opening")
+			}
+			if err := AuditState(f.manifest, s); err != nil {
+				t.Fatalf("audit rejected registration or service: %v", err)
+			}
+		})
 	}
 }

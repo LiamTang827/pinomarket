@@ -13,12 +13,13 @@ import (
 )
 
 type Machine struct {
-	mu       sync.RWMutex
-	manifest Manifest
-	dir      string
-	state    *State
-	pending  *State
-	hash     []byte
+	mu          sync.RWMutex
+	manifest    Manifest
+	dir         string
+	state       *State
+	pending     *State
+	hash        []byte
+	directTrace *directTrace
 }
 
 func NewMachine(m Manifest, dir string) (*Machine, error) {
@@ -104,10 +105,14 @@ func (m *Machine) Commit() error {
 	if err := AtomicJSON(filepath.Join(m.dir, "state.json"), m.pending); err != nil {
 		return err
 	}
+	previous := m.state
 	m.state = m.pending
 	m.pending = nil
 	h := sha256.Sum256(JSON(m.state))
 	m.hash = h[:]
+	if m.directTrace != nil {
+		m.directTrace.committed(previous, m.state)
+	}
 	return nil
 }
 

@@ -4,8 +4,9 @@ import "sort"
 
 // OrderingIdentity is a deterministic execution placeholder, not a fairness rule.
 const (
-	OrderingIdentity = "identity"
-	OrderingAion     = "aion"
+	OrderingIdentity    = "identity"
+	OrderingAion        = "aion"
+	OrderingIngressRank = "ingress-rank"
 )
 
 // Multiple selected lists may contain distinct valid proofs for one envelope.

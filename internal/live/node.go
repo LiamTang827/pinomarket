@@ -30,10 +30,12 @@ import (
 // NodeOptions intentionally injects protocol faults in local experiments.
 // A node still possesses only its own signing key and threshold secret share.
 type NodeOptions struct {
-	Refuse         bool
-	OmitList       bool
-	WithholdShares bool
-	DelayMS        int
+	Refuse            bool
+	OmitList          bool
+	WithholdShares    bool
+	DelayMS           int
+	DirectGossipDelay time.Duration // one-way delay on application gossip requests and replies
+	DirectTracePath   string        // opt-in per-node JSONL experiment events
 }
 
 // Gossip contains public signed receipts; it carries no private key material.
@@ -53,6 +55,7 @@ type admissionJournal struct {
 	Rounds   map[int]*admissionRound `json:"rounds"`
 	Receipts map[string]Gossip       `json:"receipts"`
 	Lists    map[string]FinalList    `json:"lists"`
+	Direct   map[string]*directOrder `json:"direct,omitempty"`
 }
 
 type liveNode struct {
@@ -66,9 +69,12 @@ type liveNode struct {
 	journalPath    string
 	mu             sync.Mutex
 	journal        admissionJournal
-	ingressFailure error // fail closed after uncertain software-journal persistence
+	directSent     map[string]map[string]string // per peer/order, reconstructed by resending after restart
+	directCursor   map[string]string            // last order attempted, including unacknowledged deliveries
+	ingressFailure error                        // fail closed after uncertain software-journal persistence
 	aion           *aionRuntime
 	telemetry      *nodeTelemetry
+	directTrace    *directTrace
 	evmKey         *ecdsa.PrivateKey
 }
 
@@ -101,6 +107,9 @@ func RunNode(ctx context.Context, cfg NodeConfig, options NodeOptions) error {
 	}
 	if cfg.CometDir == "" {
 		return errors.New("missing CometBFT home directory")
+	}
+	if options.DirectGossipDelay < 0 {
+		return errors.New("direct gossip delay cannot be negative")
 	}
 	if options.DelayMS < 0 || options.DelayMS > 60000 {
 		return errors.New("delay must be between 0 and 60000 milliseconds")
@@ -137,6 +146,16 @@ func RunNode(ctx context.Context, cfg NodeConfig, options NodeOptions) error {
 	}
 	if cfg.Manifest.Policy.Ordering == OrderingAion {
 		n.aion = newAionRuntime(ed25519.PrivateKey(cfg.IngressPrivate), filepath.Join(cfg.CometDir, "app", "aion-delay.json"))
+	}
+	var traceErrors <-chan error
+	if options.DirectTracePath != "" {
+		n.directTrace, err = openDirectTrace(options.DirectTracePath, peer.ID)
+		if err != nil {
+			return fmt.Errorf("open direct trace: %w", err)
+		}
+		defer n.directTrace.file.Close()
+		machine.directTrace = n.directTrace
+		traceErrors = n.directTrace.failed
 	}
 	if err := n.loadJournal(); err != nil {
 		return err
@@ -176,6 +195,8 @@ func RunNode(ctx context.Context, cfg NodeConfig, options NodeOptions) error {
 	var runErr error
 	select {
 	case <-ctx.Done():
+	case err := <-traceErrors:
+		runErr = fmt.Errorf("write direct trace: %w", err)
 	case err := <-errorsC:
 		runErr = err
 	case <-comet.Quit():
@@ -233,6 +254,9 @@ func (n *liveNode) loadJournal() error {
 	}
 	if n.journal.Lists == nil {
 		n.journal.Lists = map[string]FinalList{}
+	}
+	if n.cfg.Manifest.Policy.DirectBatch {
+		return n.validateDirectJournal()
 	}
 	for number, round := range n.journal.Rounds {
 		if number < 1 || round == nil {
@@ -362,8 +386,8 @@ func (n *liveNode) health(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, http.MethodGet) {
 		return
 	}
-	s := n.machine.Snapshot()
-	sendJSON(w, http.StatusOK, map[string]any{"ok": true, "node": n.peer.ID, "index": n.cfg.Index, "height": s.Height, "context": s.Context, "ingress": n.cfg.Manifest.Policy.Ingress, "ordering": n.cfg.Manifest.Policy.Ordering, "hardware_attested": false})
+	height, _ := n.machine.Info()
+	sendJSON(w, http.StatusOK, map[string]any{"ok": true, "node": n.peer.ID, "index": n.cfg.Index, "height": height, "context": n.cfg.Manifest.Context, "ingress": n.cfg.Manifest.Policy.Ingress, "ordering": n.cfg.Manifest.Policy.Ordering, "hardware_attested": false})
 }
 func (n *liveNode) state(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, http.MethodGet) {
@@ -395,6 +419,14 @@ func (n *liveNode) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := packet.ValidateAdmission(n.cfg.Manifest); err != nil {
 		sendError(w, http.StatusBadRequest, err)
+		return
+	}
+	if n.cfg.Manifest.Policy.DirectBatch {
+		if err := n.receiveDirect(directMessage{Packet: packet}, true); err != nil {
+			sendError(w, http.StatusConflict, err)
+			return
+		}
+		sendJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
 		return
 	}
 	promise, err := n.accept(packet)
@@ -545,12 +577,23 @@ func (n *liveNode) open(w http.ResponseWriter, r *http.Request) {
 
 func (n *liveNode) broadcast(ctx context.Context, kind string, payload any) {
 	tx := NewTx(n.cfg.Manifest, n.peer.ID, kind, payload, n.private)
-	_, _ = n.rpc.BroadcastTxSync(ctx, cmttypes.Tx(JSON(tx)))
+	raw := cmttypes.Tx(JSON(tx))
+	if n.directTrace != nil && kind == "direct_lock" {
+		if c, ok := payload.(*DirectCandidate); ok {
+			n.directTrace.candidate(c)
+		}
+	}
+	_, _ = n.rpc.BroadcastTxSync(ctx, raw)
 }
 
 func (n *liveNode) work(ctx context.Context) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	if n.cfg.Manifest.Policy.DirectBatch {
+		// Slow receipt propagation must not hold up an already committed lock.
+		stopPropagation := n.startDirectPropagation(ctx)
+		defer stopPropagation()
+	}
 	var gossipTick uint64
 	for {
 		select {
@@ -559,28 +602,12 @@ func (n *liveNode) work(ctx context.Context) error {
 		case <-ticker.C:
 		}
 		s := n.machine.Snapshot()
-		if err := n.recordLists(s); err != nil {
+		if n.cfg.Manifest.Policy.DirectBatch {
+			if candidate := n.directCandidate(s); candidate != nil {
+				n.broadcast(ctx, "direct_lock", candidate)
+			}
+		} else if err := n.advanceRegistration(ctx, s); err != nil {
 			return err
-		}
-		if round := s.Round; round != nil && !round.Registered {
-			if s.Height > round.CloseHeight && !round.HasList(n.peer.ID) {
-				list, err := n.seal(round)
-				if err != nil {
-					return err
-				}
-				n.broadcast(ctx, "list", list)
-			}
-			if len(round.Lists) >= n.cfg.Manifest.Policy.Quorum {
-				n.broadcast(ctx, "register", struct {
-					Round int `json:"round"`
-				}{round.Number})
-			}
-		}
-		if len(s.Queue) > 0 && s.Active == nil {
-			n.broadcast(ctx, "lock", struct {
-				Number int    `json:"number"`
-				Head   string `json:"head"`
-			}{len(s.Services) + 1, s.Queue[0]})
 		}
 		if lock := s.Active; lock != nil && s.Height >= lock.Height {
 			if !n.options.WithholdShares {
@@ -623,6 +650,9 @@ func (n *liveNode) work(ctx context.Context) error {
 				}{lock.ID})
 			}
 		}
+		if n.cfg.Manifest.Policy.DirectBatch {
+			continue
+		}
 		for _, e := range n.omissions(s) {
 			n.broadcast(ctx, "evidence", e)
 		}
@@ -633,6 +663,33 @@ func (n *liveNode) work(ctx context.Context) error {
 			n.sendReceipt(ctx, g)
 		}
 	}
+}
+
+func (n *liveNode) advanceRegistration(ctx context.Context, s *State) error {
+	if err := n.recordLists(s); err != nil {
+		return err
+	}
+	if round := s.Round; round != nil && !round.Registered {
+		if s.Height > round.CloseHeight && !round.HasList(n.peer.ID) {
+			list, err := n.seal(round)
+			if err != nil {
+				return err
+			}
+			n.broadcast(ctx, "list", list)
+		}
+		if len(round.Lists) >= n.cfg.Manifest.Policy.Quorum {
+			n.broadcast(ctx, "register", struct {
+				Round int `json:"round"`
+			}{round.Number})
+		}
+	}
+	if len(s.Queue) > 0 && s.Active == nil {
+		n.broadcast(ctx, "lock", struct {
+			Number int    `json:"number"`
+			Head   string `json:"head"`
+		}{len(s.Services) + 1, s.Queue[0]})
+	}
+	return nil
 }
 
 func (n *liveNode) seal(round *Round) (FinalList, error) {

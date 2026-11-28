@@ -21,21 +21,28 @@ import (
 const Domain = "pinocchio/live/v0.3"
 
 type Policy struct {
-	Nodes           int         `json:"nodes"`
-	Faults          int         `json:"faults"`
-	Quorum          int         `json:"quorum"`
-	Threshold       int         `json:"threshold"`
-	QueueCapacity   int         `json:"queue_capacity"`
-	ServiceCapacity int         `json:"service_capacity"`
-	WindowBlocks    int64       `json:"window_blocks"`
-	Ordering        string      `json:"ordering,omitempty"`
-	Ingress         string      `json:"ingress,omitempty"`
-	EVM             bool        `json:"evm,omitempty"`
-	Aion            *AionPolicy `json:"aion,omitempty"`
+	DirectBatch      bool        `json:"direct_batch,omitempty"`
+	Nodes            int         `json:"nodes"`
+	Faults           int         `json:"faults"`
+	Quorum           int         `json:"quorum"`
+	Threshold        int         `json:"threshold"`
+	QueueCapacity    int         `json:"queue_capacity"`
+	ServiceCapacity  int         `json:"service_capacity"`
+	WindowBlocks     int64       `json:"window_blocks"`
+	Ordering         string      `json:"ordering,omitempty"`
+	Ingress          string      `json:"ingress,omitempty"`
+	EVM              bool        `json:"evm,omitempty"`
+	EVMListing       string      `json:"evm_listing,omitempty"`
+	RegisterAllLists bool        `json:"register_all_lists,omitempty"`
+	Aion             *AionPolicy `json:"aion,omitempty"`
 }
 
 func (p Policy) validateOrdering() error {
 	switch p.Ordering {
+	case OrderingIngressRank:
+		if p.DirectBatch && p.Ingress == IngressSoftware && p.Aion == nil {
+			return nil
+		}
 	case "", OrderingIdentity:
 		if p.Aion == nil {
 			return nil
@@ -72,13 +79,23 @@ type Manifest struct {
 func (m Manifest) ContextID() string { m.Context = ""; return Hash(m) }
 func (m Manifest) Validate() error {
 	p := m.Policy
+	if err := validateEVMListingPolicy(p.EVM, p.EVMListing); err != nil {
+		return err
+	}
+	if p.DirectBatch && (p.Ingress != IngressSoftware || (p.Ordering != "" && p.Ordering != OrderingIdentity && p.Ordering != OrderingIngressRank) || p.Aion != nil) {
+		return errors.New("direct batches require software ingress timing")
+	}
 	if err := p.validateOrdering(); err != nil {
 		return err
 	}
 	if p.Ingress != "" && p.Ingress != IngressSoftware {
 		return errors.New("unknown ingress backend: only software simulation is available")
 	}
-	if m.Version != Domain || m.Context != m.ContextID() || p.Nodes < 4 || p.Nodes > 10 || p.Faults != (p.Nodes-1)/3 || p.Quorum != p.Nodes-p.Faults || p.Threshold <= p.Faults || p.Threshold > p.Quorum || p.QueueCapacity < p.Nodes || p.QueueCapacity > p.Nodes*8 || p.ServiceCapacity < 1 || p.ServiceCapacity > p.QueueCapacity || p.WindowBlocks < 3 || p.WindowBlocks > 10000 {
+	invalidCapacity := p.ServiceCapacity < 1
+	if !p.DirectBatch {
+		invalidCapacity = invalidCapacity || p.QueueCapacity < p.Nodes || p.QueueCapacity > p.Nodes*8 || p.ServiceCapacity > p.QueueCapacity
+	}
+	if m.Version != Domain || m.Context != m.ContextID() || p.Nodes < 4 || p.Nodes > 10 || p.Faults != (p.Nodes-1)/3 || p.Quorum != p.Nodes-p.Faults || p.Threshold <= p.Faults || p.Threshold > p.Quorum || invalidCapacity || p.WindowBlocks < 3 || p.WindowBlocks > 10000 {
 		return errors.New("invalid live manifest policy/context")
 	}
 	if len(m.Peers) != p.Nodes || m.Crypto.N != p.Nodes || m.Crypto.Threshold != p.Threshold {
@@ -191,6 +208,11 @@ func NewPacket(m Manifest, round int, o protocol.Order, key ed25519.PrivateKey) 
 	if len(key) != ed25519.PrivateKeySize || !bytes.Equal(key.Public().(ed25519.PublicKey), m.Users[o.Owner]) || round < 1 || o.Nonce < 0 {
 		return Packet{}, errors.New("invalid wallet or round")
 	}
+	if m.Policy.EVM {
+		if _, _, err := validateEVMOrder(m, o); err != nil {
+			return Packet{}, err
+		}
+	}
 	p := Packet{Header: Header{Domain, m.Context, round, o.Owner, o.Nonce}}
 	k := make([]byte, 32)
 	if _, err := rand.Read(k); err != nil {
@@ -274,13 +296,14 @@ type Opened struct {
 	Signature []byte         `json:"inner_signature"`
 }
 type Promise struct {
-	Context     string         `json:"context"`
-	Node        string         `json:"node"`
-	Round       int            `json:"round"`
-	ID          string         `json:"id"`
-	Signature   []byte         `json:"signature"`
-	Ingress     *IngressRecord `json:"ingress,omitempty"`
-	TimeProofID string         `json:"time_proof_id,omitempty"`
+	Context            string          `json:"context"`
+	Node               string          `json:"node"`
+	Round              int             `json:"round"`
+	ID                 string          `json:"id"`
+	Signature          []byte          `json:"signature"`
+	Ingress            *IngressRecord  `json:"ingress,omitempty"`
+	TimeProofID        string          `json:"time_proof_id,omitempty"`
+	DirectObservations []IngressRecord `json:"direct_observations,omitempty"`
 }
 
 func (p Promise) body() Promise { p.Signature = nil; return p }
@@ -297,6 +320,15 @@ func (p Promise) Validate(m Manifest) error {
 	}
 	if (p.TimeProofID != "") != (m.Policy.Ordering == OrderingAion) {
 		return errors.New("admission promise has wrong timing mode")
+	}
+	if m.Policy.DirectBatch {
+		if p.Ingress != nil || p.TimeProofID != "" {
+			return errors.New("unexpected legacy evidence in direct promise")
+		}
+		return validateDirectObservations(m, p.Round, p.ID, p.DirectObservations)
+	}
+	if len(p.DirectObservations) != 0 {
+		return errors.New("unexpected direct observations in legacy promise")
 	}
 	return ValidateIngressPromise(m, p)
 }

@@ -20,6 +20,15 @@ import (
 	"github.com/LiamTang827/pinomarket/protocol"
 )
 
+type httpStatusError struct {
+	code int
+	body string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.code, e.body)
+}
+
 func RequestJSON(ctx context.Context, method, url string, input, output any) error {
 	var body io.Reader
 	if input != nil {
@@ -40,7 +49,7 @@ func RequestJSON(ctx context.Context, method, url string, input, output any) err
 		return err
 	}
 	if response.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", response.StatusCode, string(b))
+		return &httpStatusError{code: response.StatusCode, body: string(b)}
 	}
 	if output != nil {
 		return json.Unmarshal(b, output)
@@ -64,10 +73,22 @@ func OpenRound(ctx context.Context, m Manifest) (*Round, error) {
 	if err != nil {
 		return nil, err
 	}
+	for !m.Policy.DirectBatch && s.Round != nil && !s.Round.Registered && s.Height >= s.Round.CloseHeight {
+		// The current round has stopped accepting orders, but cannot be
+		// replaced until its common registration is committed.
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait for registration of round %d: %w", s.Round.Number, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+		if latest, err := FetchState(ctx, m); err == nil {
+			s = latest
+		}
+	}
 	previous := 0
 	if s.Round != nil {
 		previous = s.Round.Number
-		if !s.Round.Registered {
+		if m.Policy.DirectBatch || !s.Round.Registered {
 			return s.Round, nil
 		}
 	}
@@ -153,6 +174,9 @@ func certifyPacketTime(ctx context.Context, m Manifest, p Packet) (Packet, error
 }
 
 func SubmitPacket(ctx context.Context, m Manifest, p Packet) (SubmissionReceipt, error) {
+	if m.Policy.DirectBatch {
+		return SubmissionReceipt{}, errors.New("use SubmitPacketTo for direct batches and choose an entry node")
+	}
 	started := time.Now()
 	certified, err := certifyPacketTime(ctx, m, p)
 	if err != nil {
@@ -198,7 +222,7 @@ func submitCertified(ctx context.Context, m Manifest, p Packet, started time.Tim
 }
 func RunCLI(args []string) error {
 	if len(args) == 0 {
-		fmt.Println("network init|node|ready|open|prepare|submit|verify-receipt|measure|benchmark|wait|status|audit|evm-config|evm-batch (use -h after command)")
+		fmt.Println("network init|node|ready|open|prepare|submit|verify-receipt|measure|benchmark|wait|status|audit|evm-config|evm-batch|evm-relay (use -h after command)")
 		return nil
 	}
 	fs := flag.NewFlagSet("network "+args[0], flag.ContinueOnError)
@@ -207,6 +231,8 @@ func RunCLI(args []string) error {
 	processed := fs.Int("processed", 1, "completed business commands to wait for")
 	nodes := fs.Int("nodes", 5, "validator count")
 	t := fs.Int("threshold", 3, "decryption threshold")
+	direct := fs.Bool("direct-batch", false, "init: let nodes assemble and directly lock certified batches")
+	entry := fs.String("entry", "", "submit: one direct-mode entry node, e.g. node-1")
 	capacity := fs.Int("queue-capacity", 30, "global queue capacity")
 	service := fs.Int("service-capacity", 2, "orders per service")
 	window := fs.Int64("window-blocks", 30, "admission window in consensus blocks")
@@ -219,13 +245,18 @@ func RunCLI(args []string) error {
 	delayVariation := fs.Int64("delay-variation-ms", 75, "aion: assumed delay variation bound in milliseconds")
 	maxDelay := fs.Int64("max-calibrated-delay-ms", 1000, "aion: maximum accepted delay estimate in milliseconds")
 	evm := fs.Bool("evm", false, "init only: enable EVM service certificates")
+	evmListingFlag := fs.String("evm-listing", "", "init only: bind an EVM deployment using evm:<chain id>:<contract>")
 	batchNumber := fs.Int("number", 1, "evm-batch: completed service number")
-	listing := fs.String("listing", "yes-1", "market identifier or evm:<chain id>:<contract>")
+	evmRPC := fs.String("evm-rpc", "", "evm-relay: execution RPC URL")
+	evmMarket := fs.String("evm-market", "", "evm-relay: deployed BatchMarket address")
+	relayFrom := fs.String("relay-from", "", "evm-relay: funded sender managed by the EVM RPC")
+	relayBatches := fs.Int("relay-batches", 1, "evm-relay: number of completed service batches to submit in sequence")
+	listing := fs.String("listing", "", "market identifier or evm:<chain id>:<contract>")
 	owner := fs.String("owner", "alice", "wallet name")
-	prepareRound := fs.Int("round", 0, "prepare only: encrypt for this round before admission opens")
+	prepareRound := fs.Int("round", 0, "prepare or direct submit: explicitly select the admission round")
 	kind := fs.String("kind", "buy", "buy, sell (EVM), or cancel (local market)")
-	quantity := fs.Int64("quantity", 1, "share quantity")
-	limit := fs.Int64("limit", 60, "limit in cents")
+	quantity := fs.Int64("quantity", 1, "local share quantity or EVM input amount")
+	limit := fs.Int64("limit", 60, "local price limit in cents or EVM minimum output amount")
 	nonce := fs.Int("nonce", 0, "unique wallet command number")
 	out := fs.String("out", "", "public receipt output file")
 	packetFile := fs.String("packet", "", "resend an existing packet or receipt file")
@@ -244,7 +275,18 @@ func RunCLI(args []string) error {
 		if *ordering == OrderingAion {
 			aion = &AionPolicy{ClockSkewMS: *clockSkew, DelayVariationMS: *delayVariation, MaxDelayMS: *maxDelay}
 		}
-		m, err := InitNetwork(*dir, InitOptions{Nodes: *nodes, Threshold: *t, QueueCapacity: *capacity, ServiceCapacity: *service, BasePort: *base, APIPort: *api, WindowBlocks: *window, BlockInterval: *interval, Ordering: *ordering, Ingress: *ingress, Aion: aion, EVM: *evm})
+		if *direct {
+			explicitService := false
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "service-capacity" {
+					explicitService = true
+				}
+			})
+			if !explicitService {
+				*service = 10
+			}
+		}
+		m, err := InitNetwork(*dir, InitOptions{DirectBatch: *direct, Nodes: *nodes, Threshold: *t, QueueCapacity: *capacity, ServiceCapacity: *service, BasePort: *base, APIPort: *api, WindowBlocks: *window, BlockInterval: *interval, Ordering: *ordering, Ingress: *ingress, Aion: aion, EVM: *evm, EVMListing: *evmListingFlag})
 		if err != nil {
 			return err
 		}
@@ -270,9 +312,20 @@ func RunCLI(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *listing == "" {
+		*listing = "yes-1"
+		if m.Policy.EVMListing != "" {
+			*listing = m.Policy.EVMListing
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	switch args[0] {
+	case "evm-relay":
+		if !m.Policy.EVM {
+			return errors.New("initialize network with -evm")
+		}
+		return relayEVMBatches(ctx, m, *evmRPC, *evmMarket, *relayFrom, *relayBatches)
 	case "evm-config", "evm-batch":
 		if !m.Policy.EVM {
 			return errors.New("initialize network with -evm")
@@ -308,6 +361,9 @@ func RunCLI(args []string) error {
 		if *out == "" {
 			return errors.New("measure requires a new -out directory")
 		}
+		if m.Policy.DirectBatch {
+			return errors.New("the receipt-quorum measurement uses legacy admission; use routed submissions for direct batches")
+		}
 		return MeasureNetwork(ctx, m, *count, *nonce, *quantity, *limit, *dir, *out)
 	case "open":
 		round, err := OpenRound(ctx, m)
@@ -325,12 +381,24 @@ func RunCLI(args []string) error {
 			packet = receipt.Packet
 		} else {
 			round := *prepareRound
-			if args[0] != "prepare" || round <= 0 {
-				s, err := FetchState(ctx, m)
-				if err != nil {
-					return err
+			if round <= 0 || (args[0] == "submit" && !m.Policy.DirectBatch) {
+				var s *State
+				if m.Policy.DirectBatch && args[0] == "submit" {
+					peer, ok := m.Peer(*entry)
+					if !ok {
+						return errors.New("select a configured entry node using -entry")
+					}
+					s = &State{}
+					if err := RequestJSON(ctx, "GET", peer.API+"/state", nil, s); err != nil {
+						return err
+					}
+				} else {
+					s, err = FetchState(ctx, m)
+					if err != nil {
+						return err
+					}
 				}
-				if s.Round == nil || s.Round.Registered || s.Height >= s.Round.CloseHeight {
+				if s.Round == nil || (!m.Policy.DirectBatch && (s.Round.Registered || s.Height >= s.Round.CloseHeight)) {
 					return errors.New("open an admission round first")
 				}
 				round = s.Round.Number
@@ -362,12 +430,37 @@ func RunCLI(args []string) error {
 				return errors.New("receipt output must be a new file")
 			}
 		}
+		if m.Policy.DirectBatch {
+			peer, err := directSubmissionPeer(m, packet, *entry)
+			if err != nil {
+				return err
+			}
+			if *out != "" {
+				if err := AtomicJSON(*out, DirectSubmission{EntryNode: peer.ID, Packet: packet}); err != nil {
+					return err
+				}
+			}
+			ack, err := submitToEntry(ctx, packet, peer)
+			if err != nil {
+				return err
+			}
+			if *out != "" {
+				if err := AtomicJSON(*out, ack); err != nil {
+					return err
+				}
+			}
+			fmt.Printf("Order %s submitted to entry %s; packet=%s\n", packet.Ref(), ack.EntryNode, packet.ID())
+			return nil
+		}
+		if *entry != "" {
+			return errors.New("-entry is for direct batches")
+		}
 		started := time.Now()
 		packet, err = certifyPacketTime(ctx, m, packet)
 		if err != nil {
 			return err
 		}
-		if *out != "" && packet.TimeProof != nil {
+		if *out != "" {
 			// Keep the exact evidence before any node can sign a promise for it.
 			// If interrupted, the file can be used as the next submit's -packet.
 			if err := AtomicJSON(*out, SubmissionReceipt{Packet: packet, Promises: []Promise{}}); err != nil {
@@ -409,7 +502,7 @@ func RunCLI(args []string) error {
 		for {
 			state, err := FetchState(ctx, m)
 			if err == nil && len(state.Results) >= *processed {
-				printStatus(state)
+				printStatus(m, state)
 				return nil
 			}
 			select {
@@ -423,7 +516,7 @@ func RunCLI(args []string) error {
 		if err != nil {
 			return err
 		}
-		printStatus(s)
+		printStatus(m, s)
 	case "audit":
 		result, err := AuditNetwork(ctx, m)
 		if err != nil {
@@ -444,11 +537,15 @@ func RunCLI(args []string) error {
 	return nil
 }
 
-func printStatus(s *State) {
+func printStatus(m Manifest, s *State) {
 	var round any
 	var service any
-	if s.Round != nil {
-		round = map[string]any{"number": s.Round.Number, "open_height": s.Round.OpenHeight, "close_height": s.Round.CloseHeight, "per_node_capacity": s.Round.Capacity, "complete_lists": len(s.Round.Lists), "registered": s.Round.Registered}
+	if r := s.Round; r != nil {
+		if m.Policy.DirectBatch {
+			round = map[string]any{"number": r.Number, "open_height": r.OpenHeight, "short_batch_height": r.CloseHeight, "batch_limit": m.Policy.ServiceCapacity}
+		} else {
+			round = map[string]any{"number": r.Number, "open_height": r.OpenHeight, "close_height": r.CloseHeight, "per_node_capacity": r.Capacity, "complete_lists": len(r.Lists), "registered": r.Registered}
+		}
 	}
 	if s.Active != nil {
 		service = map[string]any{"number": s.Active.Number, "id": s.Active.ID, "orders": len(s.Active.Items), "committed_height": s.Active.Height}

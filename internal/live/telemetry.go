@@ -23,7 +23,18 @@ type HTTPRouteTelemetry struct {
 	StatusCodes       map[string]int64 `json:"status_codes"`
 }
 
+// DirectGossipTelemetry counts decoded items from size-valid application
+// gossip batches. Resends count as separate deliveries. AcceptedItems counts
+// successful receiver acknowledgments, including idempotent duplicates.
+type DirectGossipTelemetry struct {
+	Received            int64 `json:"received"`
+	WithObservationOnly int64 `json:"with_observation_only"`
+	WithAttachedPromise int64 `json:"with_attached_promise"`
+	AcceptedItems       int64 `json:"accepted_items"`
+}
+
 type NodeTelemetry struct {
+	DirectGossip     DirectGossipTelemetry         `json:"direct_gossip_items"`
 	Schema           int                           `json:"schema"`
 	Node             string                        `json:"node"`
 	ProcessStartedAt string                        `json:"process_started_at"`
@@ -31,15 +42,16 @@ type NodeTelemetry struct {
 	Limitations      string                        `json:"limitations"`
 }
 
-var measuredHTTPRoutes = []string{"/submit", "/gossip", "/open", "/state", "/health", "/aion/prove", "/aion/calibrate", "/aion/challenge", "/aion/vote", "/evm/sign-batch"}
+var measuredHTTPRoutes = []string{"/submit", "/gossip", "/direct-gossip", "/open", "/state", "/health", "/aion/prove", "/aion/calibrate", "/aion/challenge", "/aion/vote", "/evm/sign-batch"}
 
-const telemetryLimitations = "Cumulative per-process application HTTP body counters, attributed when a handler completes or unwinds; in-flight handlers are absent, and interval-crossing handlers contribute their entire body at completion. Request bytes count only bytes read by handlers; responses count bytes accepted by ResponseWriter. Excludes headers, TCP/framing, CometBFT P2P/RPC and /metrics itself. /state and /health are observer overhead, separate from /submit, /gossip, /open and /aion/*. Handler elapsed time includes waiting and is not CPU time. Counters reset after process restart."
+const telemetryLimitations = "Cumulative per-process application HTTP body counters, attributed when a handler completes or unwinds; in-flight handlers are absent, and interval-crossing handlers contribute their entire body at completion. Request bytes count only bytes read by handlers; responses count bytes accepted by ResponseWriter. Excludes headers, TCP/framing, CometBFT P2P/RPC and /metrics itself. /state and /health are observer overhead, separate from /submit, /gossip, /direct-gossip, /open and /aion/*. Handler elapsed time includes waiting and is not CPU time. Counters reset after process restart."
 
 type nodeTelemetry struct {
-	mu      sync.Mutex
-	started string
-	node    string
-	http    map[string]HTTPRouteTelemetry
+	directGossip DirectGossipTelemetry
+	mu           sync.Mutex
+	started      string
+	node         string
+	http         map[string]HTTPRouteTelemetry
 }
 
 func newNodeTelemetry(node string) *nodeTelemetry {
@@ -61,6 +73,7 @@ func (t *nodeTelemetry) snapshot(node string) NodeTelemetry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out.Node, out.ProcessStartedAt = t.node, t.started
+	out.DirectGossip = t.directGossip
 	for route, stats := range t.http {
 		stats.StatusCodes = make(map[string]int64, len(t.http[route].StatusCodes))
 		for code, count := range t.http[route].StatusCodes {
@@ -69,6 +82,29 @@ func (t *nodeTelemetry) snapshot(node string) NodeTelemetry {
 		out.HTTP[route] = stats
 	}
 	return out
+}
+
+func (t *nodeTelemetry) recordDirectGossip(messages []directMessage, ack []bool) {
+	if t == nil {
+		return
+	}
+	var observations, promises, accepted int64
+	for i, m := range messages {
+		if m.Promise != nil {
+			promises++
+		} else if m.Observation != nil {
+			observations++
+		}
+		if ack[i] {
+			accepted++
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.directGossip.Received += int64(len(messages))
+	t.directGossip.WithObservationOnly += observations
+	t.directGossip.WithAttachedPromise += promises
+	t.directGossip.AcceptedItems += accepted
 }
 
 type countedBody struct {
@@ -176,7 +212,11 @@ func (n *liveNode) routes() *http.ServeMux {
 	mux.HandleFunc("/health", n.telemetry.wrap("/health", n.health))
 	mux.HandleFunc("/state", n.telemetry.wrap("/state", n.state))
 	mux.HandleFunc("/submit", n.telemetry.wrap("/submit", n.submit))
-	mux.HandleFunc("/gossip", n.telemetry.wrap("/gossip", n.gossip))
+	if n.cfg.Manifest.Policy.DirectBatch {
+		mux.HandleFunc("/direct-gossip", n.telemetry.wrap("/direct-gossip", n.directGossip))
+	} else {
+		mux.HandleFunc("/gossip", n.telemetry.wrap("/gossip", n.gossip))
+	}
 	mux.HandleFunc("/open", n.telemetry.wrap("/open", n.open))
 	mux.HandleFunc("/metrics", n.metrics)
 	if n.evmKey != nil {

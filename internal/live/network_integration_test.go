@@ -61,7 +61,11 @@ func startLiveChild(t *testing.T, dir string, index, generation int, options Nod
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(executable, "-test.run=^TestLiveNodeHelper$", "-test.timeout=150s", "-test.v")
+	childTimeout := "150s"
+	if os.Getenv("PINO_PRESSURE") == "1" {
+		childTimeout = "8m"
+	}
+	cmd := exec.Command(executable, "-test.run=^TestLiveNodeHelper$", "-test.timeout="+childTimeout, "-test.v")
 	cmd.Env = append(os.Environ(), liveHelperConfigEnv+"="+filepath.Join(dir, fmt.Sprintf("node%d.json", index)), liveHelperOptionsEnv+"="+string(JSON(options)))
 	cmd.Stdout, cmd.Stderr = log, log
 	child := &liveChild{cmd: cmd, done: make(chan struct{}), logPath: logPath}

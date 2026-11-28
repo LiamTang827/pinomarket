@@ -30,22 +30,25 @@ func AuditState(m Manifest, s *State) error {
 	lastHeight := int64(0)
 	registered := map[string]bool{}
 	refs := map[string]bool{}
-	for _, r := range s.Registrations {
-		if r.Height < lastHeight || len(r.Lists) != m.Policy.Quorum {
-			return errors.New("invalid registration record")
+	if m.Policy.DirectBatch {
+		active := 0
+		if s.Active != nil {
+			active = 1
+		}
+		if len(s.Registrations) != len(s.Services)+active || len(s.Evidence) != 0 {
+			return errors.New("direct registrations must match completed and active locks")
+		}
+	}
+	for i, r := range s.Registrations {
+		if r.Height < lastHeight {
+			return errors.New("registration heights are out of order")
 		}
 		lastHeight = r.Height
-		nodes := map[string]bool{}
-		for _, list := range r.Lists {
-			if list.Round != r.Round || nodes[list.Node] {
-				return errors.New("invalid selected list membership")
-			}
-			nodes[list.Node] = true
-			if err := list.Validate(m, m.Policy.QueueCapacity); err != nil {
+		if m.Policy.DirectBatch {
+			if err := auditDirectRegistration(m, s, r, i); err != nil {
 				return err
 			}
-		}
-		if err := auditRegistrationOrder(m, r, refs, s.Orders); err != nil {
+		} else if err := auditListRegistration(m, s, r, refs); err != nil {
 			return err
 		}
 		for _, id := range r.Items {
@@ -60,6 +63,9 @@ func AuditState(m Manifest, s *State) error {
 			refs[p.Ref()] = true
 			expectedQueue = append(expectedQueue, id)
 		}
+	}
+	if m.Policy.DirectBatch && (len(registered) != len(s.Orders) || len(refs) != len(s.Used)) {
+		return errors.New("direct registered order index contains extra or missing entries")
 	}
 	resultIndex := 0
 	openingIndex := 0
@@ -102,7 +108,7 @@ func AuditState(m Manifest, s *State) error {
 			}
 			openingIndex++
 			if m.Policy.EVM {
-				if result != (protocol.Result{Order: opened.Order.Ref(), Status: "awaiting_evm"}) {
+				if result != evmOpeningResult(m, opened.Order) {
 					return errors.New("invalid EVM handoff result")
 				}
 				continue
@@ -125,6 +131,81 @@ func AuditState(m Manifest, s *State) error {
 	}
 	return nil
 }
+func auditListRegistration(m Manifest, s *State, r Registration, refs map[string]bool) error {
+	maxLists := m.Policy.Quorum
+	if m.Policy.RegisterAllLists {
+		maxLists = m.Policy.Nodes
+	}
+	if len(r.Lists) < m.Policy.Quorum || len(r.Lists) > maxLists || len(r.DirectCertificates) != 0 {
+		return errors.New("invalid list registration")
+	}
+	nodes := map[string]bool{}
+	for _, list := range r.Lists {
+		if list.Round != r.Round || nodes[list.Node] {
+			return errors.New("invalid selected list membership")
+		}
+		nodes[list.Node] = true
+		if err := list.Validate(m, m.Policy.QueueCapacity); err != nil {
+			return err
+		}
+	}
+	return auditRegistrationOrder(m, r, refs, s.Orders)
+}
+
+func auditDirectRegistration(m Manifest, s *State, r Registration, i int) error {
+	if s.Round == nil || r.Round != s.Round.Number || r.Height < s.Round.OpenHeight || r.Height > s.Height || len(r.Lists) != 0 {
+		return errors.New("invalid direct registration epoch or height")
+	}
+	number := i + 1
+	ids, err := directCandidateIDs(m, DirectCandidate{Round: r.Round, Number: number, Items: r.DirectCertificates})
+	if err != nil {
+		return fmt.Errorf("invalid direct registration %d: %w", number, err)
+	}
+	if !equalStrings(ids, r.Items) {
+		return errors.New("direct registered items differ from the certified order")
+	}
+	lock := s.Active
+	if i < len(s.Services) {
+		lock = &s.Services[i]
+	}
+	if lock == nil || lock.Number != number || lock.Height != r.Height || !equalStrings(lock.Items, ids) {
+		return errors.New("direct lock does not match its registration")
+	}
+	wantID := Hash(struct {
+		Context string
+		Number  int
+		Items   []string
+	}{m.Context, number, ids})
+	if lock.ID != wantID {
+		return errors.New("invalid direct lock ID")
+	}
+	for j, id := range ids {
+		p := r.DirectCertificates[j].Packet
+		stored, ok := s.Orders[id]
+		if !ok || Hash(stored) != Hash(p) || s.Used[p.Ref()] != id {
+			return errors.New("certified order and stored order or nonce index disagree")
+		}
+	}
+	// A state query may arrive before the threshold is reached. Any shares
+	// already present still have to belong to an order in this exact lock.
+	for id, shares := range lock.Shares {
+		if !Contains(ids, id) || len(shares) > len(m.Peers) {
+			return errors.New("unexpected direct decryption shares")
+		}
+		indices := make(map[int]bool, len(shares))
+		for _, share := range shares {
+			if share.Index < 0 || share.Index >= len(m.Peers) || indices[share.Index] {
+				return errors.New("invalid or duplicate direct share index")
+			}
+			indices[share.Index] = true
+			if err := threshold.VerifyDecryptionShare(m.Crypto, s.Orders[id].Wrapped, share); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
