@@ -50,7 +50,8 @@ done
 
 # Two wallets compete for one ten-share listing. Send Bob's order first;
 # the manifest specifies how eligible packets within this round are ordered.
-monotonic_seconds() { python3 -c 'import time; print(time.monotonic())'; }
+# The POSIX clock has a common origin across these two Python processes.
+monotonic_seconds() { python3 -c 'import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))'; }
 started=$(monotonic_seconds)
 for trader in bob alice; do
   client="$output/clients/$trader"
