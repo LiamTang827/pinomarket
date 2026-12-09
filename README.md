@@ -1,8 +1,14 @@
-# pinomarket
+# Pinomarket
+
+<a href="docs/assets/pinomarket-logo.png"><img src="docs/assets/pinomarket-logo-preview.jpg" alt="A fox and a cat frame the silhouette of Pinocchio" width="144"></a>
 
 **English** · [简体中文](README.zh-CN.md) · [Protocol guide](docs/LIVE_PROTOCOL.md)
 
-pinomarket is a Go research prototype for timing evidence and ordered execution of encrypted transactions. Independent local nodes agree on a service order before revealing the transaction contents. A simple market supplies the execution workload.
+Pinomarket is a decentralized prediction market project. This repository contains its Go and Solidity research prototype. A wallet encrypts each order, validators agree on the batch order before decryption, and a local Anvil contract executes the committee-signed sequence. The market uses simulated balances.
+
+The proposed first market would let users trade YES/NO shares with test collateral, check how their orders were handled, and redeem winning shares from their wallets.
+
+## How an order is processed
 
 1. **Encrypt and submit.** A wallet signs and encrypts a transaction, then sends the ciphertext to an ingress node.
 2. **Record and order.** Peers calibrate latency with signed challenges and check the ingress timestamp. The client submits the ciphertext and timing certificate to multiple validators for admission. Within each registered round, certificate time determines order.
@@ -30,6 +36,7 @@ The local experiment compares plaintext swaps with encrypted orders executed by 
 | Location | Responsibility |
 | --- | --- |
 | [internal/live](internal/live) | Nodes, ingress records, timing evidence, consensus state, and execution audit |
+| [evm/src/Market.sol](evm/src/Market.sol) | Solidity markets used to compare plaintext swaps with committee-signed batch execution |
 | [threshold](threshold) | Threshold encryption and decryption shares using Shutter shlib |
 | [scripts/network-demo.sh](scripts/network-demo.sh) | Start the local validators, submit ciphertexts, and audit execution |
 

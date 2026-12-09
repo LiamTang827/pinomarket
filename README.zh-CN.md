@@ -1,8 +1,14 @@
-# pinomarket
+# Pinomarket
+
+<a href="docs/assets/pinomarket-logo.png"><img src="docs/assets/pinomarket-logo-preview.jpg" alt="狐狸和猫之间的留白勾勒出皮诺曹的侧脸" width="144"></a>
 
 [English](README.md) · **简体中文** · [协议说明](docs/LIVE_PROTOCOL.zh-CN.md)
 
-pinomarket 是一个 Go 研究原型。多个节点给密文交易提供可验证的时间依据，通过共识确定服务顺序，锁定之后才开放交易内容。简化市场只用于演示执行结果。
+Pinomarket 的目标是做一个去中心化预测市场。这个仓库收录了用 Go 和 Solidity 实现的交易原型。钱包加密订单，验证者在解密前共同确定批内顺序，本地 Anvil 合约按委员会签名确认的顺序执行。实验市场使用模拟余额。
+
+第一版设想是让用户用测试资产交易 YES／NO 份额，核对订单如何处理，并通过自己的钱包赎回获胜份额。
+
+## 一笔订单如何执行
 
 1. **加密提交。** 用户在钱包里签名并加密交易，再提交给入口节点。
 2. **受理与排序。** 其他节点用校准后的时间验证入口声明。客户端取得时间证书后，将证书和密文发给多个节点受理。共识登记后，同轮按证书时间排序。
@@ -30,6 +36,7 @@ bash scripts/network-demo.sh runs/first-demo
 | 位置 | 内容 |
 | --- | --- |
 | [internal/live](internal/live) | 节点、受理记录、时间证据、共识状态与执行审计 |
+| [evm/src/Market.sol](evm/src/Market.sol) | 用于对照明文交易和签名批次执行的 Solidity 市场合约 |
 | [threshold](threshold) | 使用 Shutter shlib 的门限加密和解密份额 |
 | [scripts/network-demo.sh](scripts/network-demo.sh) | 从启动本地节点到审计执行结果的一键入口 |
 
