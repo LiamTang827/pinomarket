@@ -14,6 +14,8 @@ Pinomarket 的目标是做一个去中心化预测市场。这个仓库收录了
 bash scripts/ordering-pilot.sh runs/first-pilot
 ```
 
+也可以直接[离线核验一笔已完成的订单](docs/ORDERING_PILOT.zh-CN.md#先验一笔已经完成的订单)，无需启动节点。
+
 参与者可以在私有网络中运行一个预配置的验证节点，用独立的测试钱包提交订单，或用事先取得的网络公钥清单离线核验结果。[节点参与与验单指南](docs/ORDERING_PILOT.zh-CN.md)
 
 ## 一笔订单如何执行

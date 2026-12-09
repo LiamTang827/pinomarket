@@ -294,6 +294,16 @@ func verifySnapshotCommit(m Manifest, snapshot *State, proof *cmtypes.SignedHead
 	if proof == nil || proof.Header == nil || proof.Commit == nil {
 		return errors.New("missing finality header or commit")
 	}
+	// VoteSignBytes assumes a complete block ID and protobuf-encodable vote
+	// times. Check both before asking CometBFT to encode untrusted signatures.
+	if !proof.Commit.BlockID.IsComplete() || len(proof.Commit.Signatures) != len(m.Peers) {
+		return errors.New("incomplete commit block ID or validator signature list")
+	}
+	for _, sig := range proof.Commit.Signatures {
+		if year := sig.Timestamp.UTC().Year(); year < 1 || year > 9999 {
+			return errors.New("invalid commit vote timestamp")
+		}
+	}
 	if err := proof.ValidateBasic(m.Session); err != nil {
 		return fmt.Errorf("invalid finality header: %w", err)
 	}

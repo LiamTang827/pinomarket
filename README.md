@@ -14,6 +14,8 @@ Run five validators, submit two encrypted orders for the same inventory, and ver
 bash scripts/ordering-pilot.sh runs/first-pilot
 ```
 
+To check an already completed order without starting validators, use the [offline example](docs/ORDERING_PILOT.zh-CN.md#先验一笔已经完成的订单).
+
 An operator can run one preconfigured validator on a private network. A trader uses a separate test wallet. An observer can verify a completed order using a public proof and a previously trusted network manifest. Setup, roles and trust assumptions are in the [pilot guide](docs/ORDERING_PILOT.zh-CN.md).
 
 ## How an order is processed

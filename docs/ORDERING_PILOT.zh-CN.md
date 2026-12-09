@@ -2,7 +2,19 @@
 
 Pinomarket 的第一项服务是为加密订单确定一个可以复核的处理顺序。测试市场只有一张卖单，两个买家竞争库存。这个负载足以检验排序会怎样改变成交结果。测试使用模拟余额，演示所需的服务由验证节点本身提供。
 
-## 先在一台电脑上体验
+## 先验一笔已经完成的订单
+
+仓库附有一次五节点运行的[公开清单](../examples/ordering-pilot/manifest.json)和 [Alice 的订单证明](../examples/ordering-pilot/alice-proof.json)。在仓库根目录运行以下命令。首次编译需要下载依赖；之后可以断网验单。
+
+```sh
+./scripts/go.sh run ./cmd/pinocchio network verify-order-proof \
+  -dir examples/ordering-pilot -proof examples/ordering-pilot/alice-proof.json \
+  -packet-id 33dc83c1606b7fda48ac676fc4d928089b20bc698883a7560143523259ea9819
+```
+
+这笔订单是 `alice:0`，申请买入 7 份。验证器应返回第一批内第 2 位，部分成交 3 份，成本 180 个模拟分币。该网络的清单与证明随仓库版本一起固定，供复现这次实验。
+
+## 自己启动五个节点
 
 安装 Go 1.23 或更高版本、C 编译器和 Python 3。在仓库根目录运行下面的命令，输出目录请使用新路径。
 

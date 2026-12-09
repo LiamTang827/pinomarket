@@ -114,6 +114,10 @@ func TestOrderProof(t *testing.T) {
 
 	t.Run("failures", func(t *testing.T) {
 		for name, mutate := range map[string]func(*OrderProof){
+			"malformed part set": func(p *OrderProof) { p.SignedHeader.Commit.BlockID.PartSetHeader.Hash = []byte{1} },
+			"malformed vote time": func(p *OrderProof) {
+				p.SignedHeader.Commit.Signatures[0].Timestamp = time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)
+			},
 			"missing snapshot":        func(p *OrderProof) { p.Snapshot = nil },
 			"missing signed header":   func(p *OrderProof) { p.SignedHeader = nil },
 			"missing header":          func(p *OrderProof) { p.SignedHeader.Header = nil },
