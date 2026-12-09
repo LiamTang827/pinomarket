@@ -138,6 +138,7 @@ func (m Manifest) Peer(id string) (Peer, bool) {
 }
 
 type NodeConfig struct {
+	PrivateLAN     bool                  `json:"private_lan,omitempty"`
 	Manifest       Manifest              `json:"manifest"`
 	Index          int                   `json:"index"`
 	CometDir       string                `json:"comet_dir"`

@@ -198,8 +198,14 @@ func submitCertified(ctx context.Context, m Manifest, p Packet, started time.Tim
 }
 func RunCLI(args []string) error {
 	if len(args) == 0 {
-		fmt.Println("network init|node|ready|open|prepare|submit|verify-receipt|measure|benchmark|wait|status|audit|evm-config|evm-batch (use -h after command)")
+		fmt.Println("network init|pilot-init|node|ready|open|prepare|submit|verify-receipt|order-proof|verify-order-proof|measure|benchmark|wait|status|audit|evm-config|evm-batch (use -h after command)")
 		return nil
+	}
+	switch args[0] {
+	case "pilot-init":
+		return RunPilotInitCLI(args[1:])
+	case "order-proof", "verify-order-proof":
+		return RunOrderProofCLI(args)
 	}
 	fs := flag.NewFlagSet("network "+args[0], flag.ContinueOnError)
 	dir := fs.String("dir", "runs/local-network", "network directory")
@@ -258,8 +264,8 @@ func RunCLI(args []string) error {
 		return nil
 	}
 	if args[0] == "node" {
-		var cfg NodeConfig
-		if err := ReadJSON(*config, &cfg); err != nil {
+		cfg, err := LoadNodeConfig(*config)
+		if err != nil {
 			return err
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

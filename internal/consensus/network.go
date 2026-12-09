@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,10 +38,40 @@ type NodeInfo struct {
 	P2PAddress         string `json:"p2p_address"`
 }
 
-// Options describes a local validator network. Each node receives its own
+// ValidatorHost assigns a stable identity and a literal LAN or loopback IPv4
+// address to one fixed-genesis member.
+type ValidatorHost struct {
+	Name string
+	IP   netip.Addr
+}
+
+var operatorName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func validateHosts(hosts []ValidatorHost, count int) error {
+	if hosts == nil {
+		return nil
+	}
+	if len(hosts) != count {
+		return errors.New("provide one address per validator")
+	}
+	seen := make(map[string]bool)
+	for _, host := range hosts {
+		if !operatorName.MatchString(host.Name) || seen[host.Name] {
+			return errors.New("validator names must be unique lowercase names (letters, digits and hyphens, starting with a letter; up to 32 characters)")
+		}
+		if !host.IP.Is4() || !(host.IP.IsPrivate() || host.IP.IsLoopback()) {
+			return errors.New("validator address must be an explicit private LAN or loopback IPv4 address")
+		}
+		seen[host.Name] = true
+	}
+	return nil
+}
+
+// Options describes a local or explicitly provisioned private validator network. Each node receives its own
 // private validator key, anti-double-sign state, P2P identity, WAL and database.
 type Options struct {
 	Validators    int
+	Hosts         []ValidatorHost
 	ChainID       string
 	BasePort      int
 	BlockInterval time.Duration
@@ -56,10 +88,13 @@ func InitWithOptions(rootDir string, options Options) ([]NodeInfo, error) {
 	if options.Validators < 1 || options.Validators > 100 {
 		return nil, errors.New("validators must be between 1 and 100")
 	}
+	if err := validateHosts(options.Hosts, options.Validators); err != nil {
+		return nil, err
+	}
 	if options.BasePort == 0 {
 		options.BasePort = 26656
 	}
-	if options.BasePort < 1024 || options.BasePort+(options.Validators-1)*10+1 > 65535 {
+	if options.BasePort < 1024 || options.BasePort > 65535-(options.Validators-1)*10-1 {
 		return nil, errors.New("invalid local port range")
 	}
 	if options.BlockInterval == 0 {
@@ -98,6 +133,9 @@ func InitWithOptions(rootDir string, options Options) ([]NodeInfo, error) {
 	validators := make([]types.GenesisValidator, options.Validators)
 	for i := range infos {
 		dir := filepath.Join(rootDir, fmt.Sprintf("node%d", i))
+		if options.Hosts != nil {
+			dir = filepath.Join(rootDir, options.Hosts[i].Name, "comet")
+		}
 		for _, subdir := range []string{"config", "data"} {
 			if err := os.MkdirAll(filepath.Join(dir, subdir), 0700); err != nil {
 				return nil, err
@@ -105,11 +143,16 @@ func InitWithOptions(rootDir string, options Options) ([]NodeInfo, error) {
 		}
 		config := cfg.DefaultConfig().SetRoot(dir)
 		config.Moniker = fmt.Sprintf("pinocchio-validator-%d", i)
+		host := "127.0.0.1"
+		if options.Hosts != nil {
+			host = options.Hosts[i].IP.String()
+			config.Moniker = options.Hosts[i].Name
+		}
 		config.LogLevel = "error"
 		config.ProxyApp = "pinocchio-local"
-		config.P2P.ListenAddress = fmt.Sprintf("tcp://127.0.0.1:%d", options.BasePort+i*10)
-		config.P2P.ExternalAddress = fmt.Sprintf("127.0.0.1:%d", options.BasePort+i*10)
-		config.RPC.ListenAddress = fmt.Sprintf("tcp://127.0.0.1:%d", options.BasePort+i*10+1)
+		config.P2P.ListenAddress = fmt.Sprintf("tcp://%s:%d", host, options.BasePort+i*10)
+		config.P2P.ExternalAddress = fmt.Sprintf("%s:%d", host, options.BasePort+i*10)
+		config.RPC.ListenAddress = fmt.Sprintf("tcp://%s:%d", host, options.BasePort+i*10+1)
 		config.RPC.TimeoutBroadcastTxCommit = 20 * time.Second
 		config.P2P.AddrBookStrict = false
 		config.P2P.AllowDuplicateIP = true
@@ -136,7 +179,7 @@ func InitWithOptions(rootDir string, options Options) ([]NodeInfo, error) {
 		if err != nil {
 			return nil, err
 		}
-		infos[i] = NodeInfo{Index: i, ID: string(nodeKey.ID()), NodeDir: dir, ValidatorPublicKey: append([]byte(nil), pubkey.Bytes()...), Dir: dir, NodeID: string(nodeKey.ID()), ValidatorAddress: pubkey.Address().String(), RPCAddress: fmt.Sprintf("http://127.0.0.1:%d", options.BasePort+i*10+1), P2PAddress: config.P2P.ExternalAddress}
+		infos[i] = NodeInfo{Index: i, ID: string(nodeKey.ID()), NodeDir: dir, ValidatorPublicKey: append([]byte(nil), pubkey.Bytes()...), Dir: dir, NodeID: string(nodeKey.ID()), ValidatorAddress: pubkey.Address().String(), RPCAddress: fmt.Sprintf("http://%s:%d", host, options.BasePort+i*10+1), P2PAddress: config.P2P.ExternalAddress}
 		configs[i] = config
 		validators[i] = types.GenesisValidator{Address: pubkey.Address(), PubKey: pubkey, Power: 1, Name: config.Moniker}
 	}
@@ -158,6 +201,11 @@ func InitWithOptions(rootDir string, options Options) ([]NodeInfo, error) {
 		if err := genesis.SaveAs(config.GenesisFile()); err != nil {
 			return nil, err
 		}
+	}
+	if options.Hosts != nil {
+		// The pilot publishes a relocatable participant manifest, not a list
+		// of absolute coordinator-side paths.
+		return infos, nil
 	}
 	manifest, err := json.MarshalIndent(struct {
 		ChainID string     `json:"chain_id"`

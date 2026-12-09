@@ -54,6 +54,7 @@ bin/
 **/priv_validator_state.json
 **/node_key.json
 **/node[0-9].json
+**/validators/*/node.json
 
 # Direct ChatGPT login credentials and host registration
 .local/
