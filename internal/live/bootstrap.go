@@ -27,13 +27,17 @@ type InitOptions struct {
 }
 
 func InitNetwork(dir string, o InitOptions) (Manifest, error) {
+	return initNetwork(dir, o, nil)
+}
+
+func initNetwork(dir string, o InitOptions, hosts []consensus.ValidatorHost) (Manifest, error) {
 	if err := (Policy{Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion}).validateOrdering(); err != nil {
 		return Manifest{}, err
 	}
 	if o.Ingress != "" && o.Ingress != IngressSoftware {
 		return Manifest{}, errors.New("unsupported ingress backend: use software for simulation")
 	}
-	if o.Nodes < 4 || o.Nodes > 10 || o.APIPort < 1024 || o.APIPort+o.Nodes > 65535 {
+	if o.Nodes < 4 || o.Nodes > 10 || o.APIPort < 1024 || o.APIPort > 65535-(o.Nodes-1) {
 		return Manifest{}, errors.New("invalid local network size/ports")
 	}
 	entries, err := os.ReadDir(dir)
@@ -55,7 +59,11 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 		return Manifest{}, err
 	}
 	session := "pinocchio-" + hex.EncodeToString(nonce)
-	infos, err := consensus.InitWithOptions(filepath.Join(dir, "consensus"), consensus.Options{Validators: o.Nodes, ChainID: session, BasePort: o.BasePort, BlockInterval: o.BlockInterval})
+	cometRoot := filepath.Join(dir, "consensus")
+	if hosts != nil {
+		cometRoot = filepath.Join(dir, "validators")
+	}
+	infos, err := consensus.InitWithOptions(cometRoot, consensus.Options{Validators: o.Nodes, Hosts: hosts, ChainID: session, BasePort: o.BasePort, BlockInterval: o.BlockInterval})
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -76,7 +84,11 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 			return Manifest{}, e
 		}
 		private[i] = key
-		m.Peers = append(m.Peers, Peer{ID: fmt.Sprintf("node-%d", i+1), Index: i, API: fmt.Sprintf("http://127.0.0.1:%d", o.APIPort+i), RPC: info.RPCAddress, Key: pub, ValidatorKey: info.ValidatorPublicKey})
+		name, host := fmt.Sprintf("node-%d", i+1), "127.0.0.1"
+		if hosts != nil {
+			name, host = hosts[i].Name, hosts[i].IP.String()
+		}
+		m.Peers = append(m.Peers, Peer{ID: name, Index: i, API: fmt.Sprintf("http://%s:%d", host, o.APIPort+i), RPC: info.RPCAddress, Key: pub, ValidatorKey: info.ValidatorPublicKey})
 		if o.EVM {
 			key, err := crypto.GenerateKey()
 			if err != nil {
@@ -93,13 +105,18 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 			m.Peers[i].IngressKey, ingressPrivate[i] = ingressPub, ingressKey
 		}
 	}
-	for _, owner := range []string{"alice", "bob", "carol", "seller"} {
+	owners := []string{"alice", "bob", "carol", "seller"}
+	for _, owner := range owners {
 		pub, key, e := ed25519.GenerateKey(rand.Reader)
 		if e != nil {
 			return Manifest{}, e
 		}
 		m.Users[owner] = pub
-		if e = AtomicJSON(filepath.Join(dir, "wallets", owner+".json"), []byte(key)); e != nil {
+		clientDir := dir
+		if hosts != nil {
+			clientDir = filepath.Join(dir, "clients", owner)
+		}
+		if e = AtomicJSON(filepath.Join(clientDir, "wallets", owner+".json"), []byte(key)); e != nil {
 			return Manifest{}, e
 		}
 	}
@@ -107,12 +124,35 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 	if err = m.Validate(); err != nil {
 		return Manifest{}, err
 	}
-	if err = AtomicJSON(filepath.Join(dir, "manifest.json"), m); err != nil {
+	publicDir := dir
+	if hosts != nil {
+		publicDir = filepath.Join(dir, "public")
+		for _, owner := range owners {
+			if err := AtomicJSON(filepath.Join(dir, "clients", owner, "manifest.json"), m); err != nil {
+				return Manifest{}, err
+			}
+		}
+	}
+	if err = AtomicJSON(filepath.Join(publicDir, "manifest.json"), m); err != nil {
 		return Manifest{}, err
 	}
 	for i, info := range infos {
-		cfg := NodeConfig{Manifest: m, Index: i, CometDir: info.Dir, Private: private[i], Share: shares[i], IngressPrivate: ingressPrivate[i], EVMPrivate: evmPrivate[i]}
-		if err = AtomicJSON(filepath.Join(dir, fmt.Sprintf("node%d.json", i)), cfg); err != nil {
+		cfg := NodeConfig{PrivateLAN: hosts != nil, Manifest: m, Index: i, CometDir: info.Dir, Private: private[i], Share: shares[i], IngressPrivate: ingressPrivate[i], EVMPrivate: evmPrivate[i]}
+		path := filepath.Join(dir, fmt.Sprintf("node%d.json", i))
+		if hosts != nil {
+			path = filepath.Join(filepath.Dir(info.Dir), "node.json")
+			cfg.CometDir = "comet"
+		}
+		if err = AtomicJSON(path, cfg); err != nil {
+			return Manifest{}, err
+		}
+	}
+	if hosts != nil {
+		groupGenesis, err := os.ReadFile(filepath.Join(infos[0].Dir, "config", "genesis.json"))
+		if err != nil {
+			return Manifest{}, err
+		}
+		if err := os.WriteFile(filepath.Join(publicDir, "genesis.json"), groupGenesis, 0600); err != nil {
 			return Manifest{}, err
 		}
 	}
@@ -131,4 +171,21 @@ func LoadManifest(dir string) (Manifest, error) {
 		return m, err
 	}
 	return m, m.Validate()
+}
+
+// LoadNodeConfig resolves a portable node bundle's Comet home relative to the
+// config file. Existing absolute paths from local network init work unchanged.
+func LoadNodeConfig(path string) (NodeConfig, error) {
+	var cfg NodeConfig
+	if err := ReadJSON(path, &cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.CometDir != "" && !filepath.IsAbs(cfg.CometDir) {
+		dir, err := filepath.Abs(filepath.Join(filepath.Dir(path), cfg.CometDir))
+		if err != nil {
+			return cfg, err
+		}
+		cfg.CometDir = dir
+	}
+	return cfg, nil
 }

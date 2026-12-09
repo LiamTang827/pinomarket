@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -105,15 +106,15 @@ func RunNode(ctx context.Context, cfg NodeConfig, options NodeOptions) error {
 	if options.DelayMS < 0 || options.DelayMS > 60000 {
 		return errors.New("delay must be between 0 and 60000 milliseconds")
 	}
-	listenAddress, err := localAddress(peer.API)
+	listenAddress, err := nodeAddress(peer.API, cfg.PrivateLAN)
 	if err != nil {
 		return fmt.Errorf("node API: %w", err)
 	}
 	for _, p := range cfg.Manifest.Peers {
-		if _, err := localAddress(p.API); err != nil {
+		if _, err := nodeAddress(p.API, cfg.PrivateLAN); err != nil {
 			return fmt.Errorf("peer %s API: %w", p.ID, err)
 		}
-		if _, err := localAddress(p.RPC); err != nil {
+		if _, err := nodeAddress(p.RPC, cfg.PrivateLAN); err != nil {
 			return fmt.Errorf("peer %s RPC: %w", p.ID, err)
 		}
 	}
@@ -190,7 +191,7 @@ func RunNode(ctx context.Context, cfg NodeConfig, options NodeOptions) error {
 	return runErr
 }
 
-func localAddress(raw string) (string, error) {
+func nodeAddress(raw string, privateLAN bool) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 		return "", errors.New("expected a plain local HTTP URL")
@@ -199,9 +200,9 @@ func localAddress(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ip := net.ParseIP(host)
-	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return "", errors.New("local demo endpoints must bind to loopback")
+	ip, _ := netip.ParseAddr(host)
+	if host != "localhost" && !ip.Unmap().IsLoopback() && !(privateLAN && ip.Is4() && ip.IsPrivate()) {
+		return "", errors.New("endpoint must be loopback or an explicitly provisioned private IPv4")
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {

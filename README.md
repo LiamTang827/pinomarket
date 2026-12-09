@@ -6,7 +6,15 @@
 
 Pinomarket is a decentralized prediction market project. This repository contains its Go and Solidity research prototype. A wallet encrypts each order, validators agree on the batch order before decryption, and a local Anvil contract executes the committee-signed sequence. The market uses simulated balances.
 
-The proposed first market would let users trade YES/NO shares with test collateral, check how their orders were handled, and redeem winning shares from their wallets.
+## Try the ordering pilot
+
+Run five validators, submit two encrypted orders for the same inventory, and verify the results after the validators stop. Requires Go, a C compiler and Python 3.
+
+```sh
+bash scripts/ordering-pilot.sh runs/first-pilot
+```
+
+An operator can run one preconfigured validator on a private network. A trader uses a separate test wallet. An observer can verify a completed order using a public proof and a previously trusted network manifest. Setup, roles and trust assumptions are in the [pilot guide](docs/ORDERING_PILOT.zh-CN.md).
 
 ## How an order is processed
 
