@@ -4,6 +4,8 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Protocol guide](docs/LIVE_PROTOCOL.md)
 
+**Whitepaper v0.1** · [Read in Chinese](docs/whitepaper/Pinomarket-v0.1.zh-CN.md) · [PDF](docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf)
+
 Pinomarket is a decentralized prediction market project. This repository contains its Go and Solidity research prototype. A wallet encrypts each order, validators agree on the batch order before decryption, and a local Anvil contract executes the committee-signed sequence. The market uses simulated balances.
 
 ## Try the ordering pilot
