@@ -4,6 +4,8 @@
 
 [English](README.md) · **简体中文** · [协议说明](docs/LIVE_PROTOCOL.zh-CN.md)
 
+**白皮书 v0.1** · [阅读中文正文](docs/whitepaper/Pinomarket-v0.1.zh-CN.md) · [PDF](docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf)
+
 Pinomarket 的目标是做一个去中心化预测市场。这个仓库收录了用 Go 和 Solidity 实现的交易原型。钱包加密订单，验证者在解密前共同确定批内顺序，本地 Anvil 合约按委员会签名确认的顺序执行。实验市场使用模拟余额。
 
 ## 体验订单排序试验网
