@@ -6,7 +6,23 @@
 
 **Whitepaper v0.1** · [Read in Chinese](docs/whitepaper/Pinomarket-v0.1.zh-CN.md) · [PDF](docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf)
 
-Pinomarket is a decentralized prediction market project. This repository contains its Go and Solidity research prototype. A wallet encrypts each order, validators agree on the batch order before decryption, and a local Anvil contract executes the committee-signed sequence. The market uses simulated balances.
+Pinomarket is a decentralized prediction market project. Its Go prototype lets traders verify where their encrypted orders were placed and how much they received. A separate Solidity experiment on Anvil checks that a contract executes the committee-signed sequence. Both use simulated balances.
+
+## Try the market in your browser
+
+The [public order archive](https://liamtang827.github.io/pinomarket/) compares two verified orders. At a 60-cent limit, Alice bought the 3 shares remaining after Bob’s order. At a 59-cent limit, she bought zero because the asking price was 60. Both proofs are available to download. To submit your own demo order, launch the local showcase.
+
+On macOS or Linux, install Go 1.23+, a C compiler and Python 3.9+, then run the launcher from the repository root. The first build downloads the pinned Go dependencies.
+
+```sh
+./scripts/showcase.sh
+```
+
+Open the [local showcase](http://127.0.0.1:8787). The read-only archive shows a completed order verified from its public proof and network manifest. To place a new order, choose Alice’s quantity and limit price. Bob also wants 7 of the 10 available shares, at a listing price of 60 demo cents each.
+
+Each live run starts five validator processes on your computer. The local server holds Alice’s test wallet and signs for her. The nodes use software clocks and signed messages to record admission. Follow the order through batch locking and execution, then inspect its proof after the validators stop. For private-network participants who each hold their own validator or wallet configuration, see the [operator and trader guide](docs/ORDERING_PILOT.zh-CN.md#邀请其他人运行节点).
+
+Use `--port 8788` to change the web port and `--data-dir runs/my-showcase` to change the data directory (default `runs/showcase`). Relative paths start at the repository root. To change the first consensus and application ports, set `PINO_SHOWCASE_BASE_PORT` (default 36656) and `PINO_SHOWCASE_API_PORT` (default 38000). Live runs use temporary demo keys. You can share the proof, receipt and public manifest from the results page. Use Ctrl+C to stop the server.
 
 ## Try the ordering pilot
 
