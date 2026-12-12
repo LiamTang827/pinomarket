@@ -1,4 +1,4 @@
-"""Local HTTP API and frontend for the Pinomarket ordering pilot."""
+"""Local HTTP API for the Pinomarket paper account and ordering pilot."""
 import argparse
 import fcntl
 import json
@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -13,6 +14,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from market import MarketLedger, TradeError
 from pilot import run_pilot
 
 
@@ -26,9 +28,15 @@ WEB = REPO / "showcase" / "web"
 STATIC = {
     "/": (WEB / "index.html", "text/html; charset=utf-8"),
     "/index.html": (WEB / "index.html", "text/html; charset=utf-8"),
+    "/verify.html": (WEB / "verify.html", "text/html; charset=utf-8"),
+    "/markets.json": (WEB / "markets.json", "application/json; charset=utf-8"),
+    "/market.js": (WEB / "market.js", "text/javascript; charset=utf-8"),
+    "/market.css": (WEB / "market.css", "text/css; charset=utf-8"),
     "/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
     "/styles.css": (WEB / "styles.css", "text/css; charset=utf-8"),
     "/assets/logo.png": (REPO / "docs/assets/pinomarket-logo.png", "image/png"),
+    "/assets/hero.jpg": (WEB / "assets/hero.jpg", "image/jpeg"),
+    "/assets/tiles.jpg": (WEB / "assets/tiles.jpg", "image/jpeg"),
     "/whitepaper.pdf": (REPO / "docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf", "application/pdf"),
 }
 
@@ -188,10 +196,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def local_origin(self):
+        host = self.headers.get("Host")
+        port = self.server.server_port
+        local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            local_hosts.update(("127.0.0.1", "localhost"))
+        origin = self.headers.get("Origin")
+        return host in local_hosts and (origin is None or origin == "http://" + host)
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path in STATIC:
             return self.send_file(*STATIC[path])
+        if path == "/api/portfolio":
+            if not self.local_origin():
+                return self.json(403, {"error": "请从本地 Pinomarket 页面访问模拟账户。"})
+            try:
+                portfolio = self.server.market.get()
+            except sqlite3.Error:
+                return self.json(503, {"error": "暂时无法读取模拟账户，请稍后重试。"})
+            return self.json(200, portfolio)
         if path == "/api/example":
             return self.json(200, self.server.example)
         if path.startswith("/api/example/artifacts/"):
@@ -211,16 +236,9 @@ class Handler(BaseHTTPRequestHandler):
         self.json(404, {"error": "找不到这个页面或试验记录。"})
 
     def do_POST(self):
-        if self.path != "/api/runs":
+        if self.path not in ("/api/runs", "/api/trades"):
             return self.json(404, {"error": "找不到这个接口。"})
-        # A browser on another origin must not launch local validator processes.
-        host = self.headers.get("Host")
-        port = self.server.server_port
-        local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-        if port == 80:
-            local_hosts.update(("127.0.0.1", "localhost"))
-        origin = self.headers.get("Origin")
-        if host not in local_hosts or (origin and origin != "http://" + host):
+        if not self.local_origin():
             return self.json(403, {"error": "请从本地 Pinomarket 页面提交订单。"})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "订单须以 JSON 提交。"})
@@ -229,6 +247,17 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 1024:
                 raise ValueError()
             order = json.loads(self.rfile.read(size))
+        except (ValueError, UnicodeError, RecursionError):
+            return self.json(400, {"error": "请提交有效的 JSON 订单。"})
+        if self.path == "/api/trades":
+            try:
+                result = self.server.market.trade(order)
+            except TradeError as error:
+                return self.json(error.status, {"error": str(error)})
+            except sqlite3.Error:
+                return self.json(503, {"error": "模拟账户暂时不可用，请用同一请求编号重试。"})
+            return self.json(200, result)
+        try:
             if not isinstance(order, dict) or set(order) != {"quantity", "limit"}:
                 raise ValueError()
             quantity, limit = order["quantity"], order["limit"]
@@ -261,8 +290,9 @@ def main():
             threading.Thread(target=server.shutdown, daemon=True).start()
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, stop_server)
-        print(f"Pinomarket    http://127.0.0.1:{server.server_port}", flush=True)
         try:
+            server.market = MarketLedger(server.runs.directory / "paper-account.sqlite3", WEB / "markets.json")
+            print(f"Pinomarket    http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
         finally:
             server.runs.close()

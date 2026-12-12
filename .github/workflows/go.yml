@@ -15,5 +15,7 @@ jobs:
       - run: go vet ./...
       - name: Verify two orders after shutting down the pilot validators
         run: bash scripts/ordering-pilot.sh runs/ci-pilot
+      - name: Check market balances and concurrent orders
+        run: python3 showcase/test_market.py
       - name: Verify the showcase API and downloadable order receipt
         run: python3 showcase/test_server.py

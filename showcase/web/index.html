@@ -3,114 +3,121 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f5ee">
-  <meta name="description" content="在 Pinomarket 提交加密测试订单，核验批内顺序、签名承诺与成交结果。">
-  <title>Pinomarket · 订单排序试验台</title>
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="在 Pinomarket 用模拟积分交易不同事件的结果，管理持仓，探索加密订单的排序和验证。">
+  <title>Pinomarket · 预测市场</title>
   <link rel="icon" href="./assets/logo.png">
-  <link rel="stylesheet" href="./styles.css">
-  <script src="./app.js" defer></script>
+  <link rel="preload" as="image" href="./assets/hero.jpg">
+  <link rel="stylesheet" href="./market.css">
+  <script defer src="./market.js"></script>
 </head>
 <body>
-  <a class="skip" href="#trade">跳到下单区</a>
-  <header class="masthead">
-    <div class="frame header-row">
-      <a class="brand" href="#top" aria-label="Pinomarket 首页"><img src="./assets/logo.png" alt="" width="38" height="38"><span>Pinomarket</span></a>
-      <nav class="navigation" aria-label="主导航">
-        <a href="#trade" aria-current="location">交易试验</a><a href="#receipt">验单记录</a><a href="#protocol">协议说明</a>
+  <header>
+    <div class="wrap top">
+      <a class="brand" href="./"><img src="./assets/logo.png" width="38" height="38" alt="">Pinomarket</a>
+      <nav aria-label="主导航">
+        <a href="#markets" id="explore-link" aria-current="page">市场</a>
+        <a href="#portfolio" id="portfolio-link">我的持仓</a>
+        <a href="./verify.html">排序验证</a>
       </nav>
-      <a class="whitepaper" href="./whitepaper.pdf" target="_blank" rel="noopener">白皮书 <span aria-hidden="true">↗</span></a>
+      <label class="search">
+        <span data-icon="search"></span>
+        <input id="query" type="search" placeholder="搜索市场" aria-label="搜索市场" maxlength="80" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+      <a href="#portfolio" class="wallet" aria-label="查看模拟账户">
+        <span class="wallet-icon" data-icon="wallet"></span>
+        <span class="account-copy"><span>模拟余额</span><strong id="balance">—</strong></span>
+      </a>
     </div>
   </header>
-  <main id="top" class="frame">
-    <section class="intro" aria-labelledby="page-title">
-      <div>
-        <div class="network-tag"><span class="signal" aria-hidden="true"></span> 五节点试验网</div>
-        <h1 id="page-title">订单排序试验台</h1>
-        <p id="intro-copy">提交一笔加密买单，看看它排在第几位、成交了多少，以及你手里的回执能证明什么。</p>
+  <main class="wrap" id="main">
+    <div id="error" role="alert" hidden></div>
+    <div id="loading">正在读取市场…</div>
+    <section id="markets" aria-label="预测市场" hidden>
+      <div class="filters">
+        <div id="category-list" role="group" aria-label="市场分类"></div>
+        <button type="button" id="saved" aria-pressed="false"><span data-icon="bookmark"></span>我的收藏</button>
       </div>
-      <dl class="network-stats"><div><dt>验证节点</dt><dd>05</dd></div><div><dt>受理门槛</dt><dd>04</dd></div><div><dt>解密门限</dt><dd>03</dd></div></dl>
-    </section>
-
-    <div class="desk">
-      <section id="trade" class="panel trade-panel" aria-labelledby="trade-title">
-        <div class="panel-heading"><h2 id="trade-title">模拟交易</h2><span class="panel-caption">测试钱包 <b>Alice</b></span></div>
-        <div class="listing">
-          <div class="listing-top"><span class="yes">YES</span><span class="listing-id">yes-1</span></div>
-          <div class="listing-main"><div><h3>固定价卖单</h3><div class="quotation"><strong>60</strong><span>模拟分币 / 份</span></div></div>
-            <div class="inventory"><div class="inventory-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>初始库存 <b>10 份</b></span></div>
-          </div>
-        </div>
-        <form id="order-form" class="ticket">
-          <p class="order-context">Bob 同轮申请买入 <strong>7 份</strong>。两笔订单按锁定的顺序消耗库存。</p>
-          <div class="fields">
-            <div class="field"><label for="quantity">买入数量</label>
-              <div class="stepper"><button type="button" data-step="-1" data-for="quantity" aria-label="减少买入数量">−</button><div><input id="quantity" type="number" inputmode="numeric" min="1" max="10" step="1" value="7" required><span>份</span></div><button type="button" data-step="1" data-for="quantity" aria-label="增加买入数量">+</button></div>
-            </div>
-            <div class="field"><label for="limit">每份最高限价</label>
-              <div class="stepper"><button type="button" data-step="-1" data-for="limit" aria-label="降低最高限价">−</button><div><input id="limit" type="number" inputmode="numeric" min="1" max="100" step="1" value="60" required><span>分</span></div><button type="button" data-step="1" data-for="limit" aria-label="提高最高限价">+</button></div>
-            </div>
-          </div>
-          <div class="budget"><span>订单支出上限</span><span><strong id="budget">420</strong> 模拟分币</span></div>
-          <button class="submit" id="submit" type="submit"><span>提交加密测试订单</span><span aria-hidden="true">↗</span></button>
-          <p class="wallet-note">本地服务使用 Alice 的测试钱包签名。余额、份额和成交均为模拟数据。</p>
-          <div id="form-notice" class="notice" role="status" hidden></div>
-          <button type="button" id="view-busy" class="text-link" hidden>查看正在运行的试验 →</button>
-        </form>
-        <div class="archive-guide" id="archive-guide" hidden>
-          <h3>在本地下一笔测试订单</h3>
-          <p>同一轮里，Alice 和 Bob 各申请 7 份，竞争 10 份库存。启动本地服务后，你可以调整 Alice 的买入数量和限价，得到这一轮的新回执。</p>
-          <div class="command"><code>./scripts/showcase.sh</code><button type="button" id="copy-command">复制</button></div>
-          <p id="copy-status" class="copy-status" role="status" hidden></p>
-          <a class="setup-link" href="https://github.com/LiamTang827/pinomarket/blob/main/README.zh-CN.md#在浏览器里下一笔测试订单" target="_blank" rel="noopener">查看本地安装与启动说明 ↗</a>
-        </div>
-        <section class="run-progress" id="run-progress" aria-labelledby="progress-title" hidden>
-          <div class="progress-heading"><h3 id="progress-title">本轮进度</h3><span id="stage-label"></span></div>
-          <ol id="stages"><li>启动</li><li>受理</li><li>锁定</li><li>核验</li></ol>
-          <p id="run-detail" role="status" aria-live="polite"></p>
-          <button type="button" class="text-link" id="resume" hidden>重新读取进度 →</button>
+      <div class="feature" id="feature">
+        <article id="spotlight" class="hero"></article>
+        <section class="movers surface" aria-labelledby="movers-title">
+          <div class="panel-title"><h2 id="movers-title"><span data-icon="trend"></span>市场异动</h2><span>模拟行情 · 24 小时</span></div>
+          <div id="leaders"></div>
         </section>
-      </section>
-
-      <section id="receipt" class="panel receipt-panel" aria-labelledby="receipt-title">
-        <div class="panel-heading"><h2 id="receipt-title">验单记录</h2><div id="receipt-tabs" class="switch" hidden><button type="button" data-receipt="example" aria-pressed="true">公开样本</button><button type="button" data-receipt="live" aria-pressed="false">本轮订单</button></div><span id="sample-caption" class="panel-caption">公开样本</span></div>
-        <div class="archive-picks" id="archive-picks" hidden>
-          <p>两轮试验都申请买入 7 份。切换限价，比较各自的真实验单记录。</p>
-          <div class="switch" role="group" aria-label="选择已核验的历史订单">
-            <button type="button" data-example-limit="60" aria-pressed="true">限价 60 分</button>
-            <button type="button" data-example-limit="59" aria-pressed="false">限价 59 分</button>
-          </div>
-        </div>
-        <div class="receipt-board">
-          <article class="paper" aria-label="订单核验回执">
-            <div class="paper-top"><div class="paper-brand"><img src="./assets/logo.png" alt="" width="27" height="27"><span>Pinomarket</span></div><span class="paper-ref" id="paper-ref">ORDER RECEIPT</span></div>
-            <div class="paper-title"><div><span id="paper-source" class="small-ink">公开历史样本</span><h3>订单核验回执</h3></div><span class="stamp" id="stamp" data-state="pending">待加载</span></div>
-            <div id="receipt-body" aria-live="polite"><p class="paper-loading">正在读取公开样本…</p></div>
-          </article>
-          <div id="artifact-links" class="artifacts" aria-label="验证材料"></div>
-          <details class="offline-help" id="offline-help" hidden>
-            <summary>如何独立复核</summary>
-            <p>先从独立可信渠道确认本轮网络清单，并核对自己的密文标识。把 <code>manifest.json</code> 和 <code>alice-proof.json</code> 放在仓库根目录下的 <code>observer/</code> 文件夹。</p>
-            <p>构建好 <code>bin/pinocchio</code> 后，在仓库根目录运行下列命令。验证器可以断网工作。</p>
-            <pre><code id="verify-command"></code></pre>
-            <button class="text-link" type="button" id="copy-verify">复制核验命令</button>
-            <span role="status" id="verify-copy-status"></span>
-          </details>
-          <button type="button" class="text-link" id="retry-example" hidden>重新加载公开样本 →</button>
-        </div>
-      </section>
-    </div>
-
-    <section id="protocol" class="protocol" aria-labelledby="protocol-title">
-      <div class="protocol-heading"><h2 id="protocol-title">一笔订单如何被验证</h2><a href="./whitepaper.pdf" target="_blank" rel="noopener">阅读白皮书 <span aria-hidden="true">↗</span></a></div>
-      <ol class="protocol-steps">
-        <li><h3>加密提交</h3><p>钱包签署并加密买单。节点收到密文后，用签名承诺记录受理。</p></li>
-        <li><h3>登记与锁序</h3><p>验证节点共同登记本轮订单，经共识确定批次及批内位置。</p></li>
-        <li><h3>解密与成交</h3><p>批次锁定后，节点发布解密份额，市场按已确定的顺序处理订单。</p></li>
-        <li><h3>独立验单</h3><p>用预先信任的网络清单核验签名和应用状态。节点关闭后仍可复核。</p></li>
-      </ol>
-      <p class="scope">试验采用软件时钟。批内位置反映协议登记的顺序。钱包点击和节点观测对应不同的时刻。</p>
+      </div>
+      <div class="section-title">
+        <h1 id="markets-title">热门市场</h1>
+        <label class="sort"><span data-icon="sort"></span>
+          <select aria-label="市场排序" id="sort">
+            <option value="volume">交易量最高</option>
+            <option value="change">变动最大</option>
+            <option value="deadline">即将截止</option>
+            <option value="price">概率最高</option>
+          </select><span data-icon="down"></span>
+        </label>
+      </div>
+      <div id="grid"></div>
+      <div id="no-results" class="surface empty" hidden>
+        <span data-icon="search"></span><h2>没有匹配的市场</h2>
+        <button type="button" class="primary" id="clear-filter">查看全部市场</button>
+      </div>
     </section>
+    <section id="portfolio" hidden>
+      <div class="section-title"><h1>我的持仓</h1><a href="#markets" class="return">浏览市场 <span data-icon="right"></span></a></div>
+      <div id="summary" class="surface"></div>
+      <div class="holdings surface">
+        <div id="tabs"><button type="button" id="positions-tab" aria-pressed="true">当前持仓</button><button type="button" id="activity-tab" aria-pressed="false">成交记录</button></div>
+        <div id="positions"></div>
+        <div id="activity" hidden></div>
+      </div>
+      <p id="storage-note"></p>
+    </section>
+    <aside class="protocol">
+      <span class="protocol-mark" data-icon="shield"></span>
+      <div><h2>两人各买 7 份，库存只有 10 份。谁能买足？</h2><p>看看五个验证节点怎样在解密前锁定顺序，以及买家如何核对成交结果。</p></div>
+      <a href="./verify.html">探索排序协议 <span data-icon="right"></span></a>
+    </aside>
   </main>
-  <footer><div class="frame footer-row"><span class="footer-brand">Pinomarket</span><a href="https://github.com/LiamTang827/pinomarket" target="_blank" rel="noopener">GitHub 源代码 ↗</a></div></footer>
+  <footer>
+    <div class="wrap footer-in">
+      <span>Pinomarket · 模拟市场</span>
+      <p>价格、走势和交易量均为示例数据。模拟积分仅供体验。</p>
+      <div><a href="./whitepaper.pdf" target="_blank" rel="noopener">白皮书 ↗</a><a href="https://github.com/LiamTang827/pinomarket" target="_blank" rel="noopener">GitHub ↗</a></div>
+    </div>
+  </footer>
+  <dialog id="ticket" aria-labelledby="trade-title">
+    <div class="modal-top">
+      <div id="event-thumb"></div>
+      <div class="event-heading"><p id="event-kicker"></p><h2 id="trade-title"></h2></div>
+      <button class="icon-button" type="button" data-icon="close" aria-label="关闭" id="close"></button>
+    </div>
+    <div id="trade-content">
+      <section class="event-panel">
+        <div class="price-row"><span>「是」的模拟概率</span><strong id="event-price"></strong><span id="event-change"></span></div>
+        <div class="chart-wrap" id="chart"></div>
+        <div class="axis"><span>24 小时前</span><span>12 小时前</span><span>当前</span></div>
+        <details id="rules" open><summary>事件规则</summary><p id="rule"></p></details>
+        <p class="fine-print">按固定示例价格即时成交，仅记录模拟积分和份额。事件结束后不兑付，交易不进入五节点验证网络。</p>
+      </section>
+      <form id="trade-form">
+        <div id="actions"><button type="button" data-action="buy" aria-pressed="true">买入</button><button type="button" data-action="sell" aria-pressed="false">卖出</button></div>
+        <div class="sides"><button type="button" class="yes" data-side="yes" aria-pressed="true"></button><button type="button" class="no" data-side="no" aria-pressed="false"></button></div>
+        <div class="quantity-label"><label for="quantity">交易份额</label><span id="available"></span></div>
+        <div id="input-box"><button type="button" data-adjust="-1" aria-label="减少一份">−</button><input id="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" required value="10"><button type="button" data-adjust="1" aria-label="增加一份">+</button></div>
+        <div id="quick"><button type="button" data-qty="10">10 份</button><button type="button" data-qty="50">50 份</button><button type="button" data-qty="100">100 份</button><button type="button" data-qty="all">最大</button></div>
+        <dl class="costs"><div><dt>每份价格</dt><dd id="unit-price"></dd></div><div><dt id="total-label">合计支付</dt><dd id="total"></dd></div></dl>
+        <p id="trade-error" role="alert" hidden></p>
+        <button type="submit" class="primary" id="place-order">确认买入</button>
+      </form>
+    </div>
+    <div id="completed" hidden>
+      <span data-icon="check"></span><h2 id="completed-title">模拟交易已成交</h2>
+      <p id="outcome"></p><p id="cash-after"></p>
+      <div><button type="button" class="secondary" id="continue">继续浏览</button><button type="button" class="primary" id="view-trades">查看持仓</button></div>
+      <a class="case-link" href="./verify.html">同样买 7 份，为何有人只成交 3 份？查看排序实例 →</a>
+    </div>
+  </dialog>
+  <noscript>请启用 JavaScript 以加载市场和模拟账户。</noscript>
 </body>
 </html>

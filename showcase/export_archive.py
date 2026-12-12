@@ -1,14 +1,16 @@
-"""Build a read-only Pages site from two independently verified orders."""
+"""Build the static market and export independently verified orders for Pages."""
 import argparse
 import json
 from pathlib import Path
 import shutil
 
-from server import EXAMPLE, PUBLIC_FILES, REPO, STATIC, WEB, load_example, verify_example
+from server import EXAMPLE, PUBLIC_FILES, REPO, STATIC, load_example, verify_example
 
 
 LIMIT_EXAMPLE = REPO / "examples" / "ordering-pilot-limit"
 LIMIT_PACKET = "95c4f80a54d0cca58210bb5df04283e4cd49ebeea2d1b240ea654c3fd23ce1ce"
+FIRST_EXAMPLE = REPO / "examples" / "ordering-pilot-first"
+FIRST_PACKET = "b4e65217fbb459eed232606f78aadccf983e4822acfb91ee67b07d4309376749"
 
 
 def write_example(output, example, source, artifact_dir, api_name):
@@ -25,27 +27,34 @@ def write_example(output, example, source, artifact_dir, api_name):
 def export_archive(output):
     example = load_example()
     limit_example = verify_example(LIMIT_EXAMPLE, LIMIT_PACKET, 7, 59)
+    first_example = verify_example(FIRST_EXAMPLE, FIRST_PACKET, 7, 60)
+    first_order = first_example["orders"][0]
+    if (first_order["position"] != 1 or first_order["result"] != {
+            "order": "alice:0", "status": "filled", "filled": 7, "cost_cents": 420}):
+        raise ValueError("The first-position example must fully fill Alice's seven shares for 420 cents")
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError(f"Choose an empty directory for the public export: {output}")
 
-    html = (WEB / "index.html").read_text(encoding="utf-8")
-    head, marker, body = html.partition("<head>")
-    if not marker:
-        raise ValueError("Cannot mark the shared HTML as an archive: <head> is missing")
+    # Both the marketplace and the verifier use this flag to choose the static data path.
     archive_marker = '<meta name="pinomarket-mode" content="archive">'
-    (output / "index.html").write_text(f"{head}{marker}\n  {archive_marker}{body}", encoding="utf-8")
-
     for route, (source, _media_type) in STATIC.items():
-        if route in ("/", "/index.html"):
+        if route == "/":
             continue
         destination = output / route.lstrip("/")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if route.endswith(".html"):
+            head, marker, body = source.read_text(encoding="utf-8").partition("<head>")
+            if not marker:
+                raise ValueError(f"Cannot mark {route} as an archive: <head> is missing")
+            destination.write_text(f"{head}{marker}\n  {archive_marker}{body}", encoding="utf-8")
+        else:
+            shutil.copyfile(source, destination)
 
     (output / "api").mkdir()
     write_example(output, example, EXAMPLE, "artifacts", "example.json")
     write_example(output, limit_example, LIMIT_EXAMPLE, "artifacts/limit", "limit-example.json")
+    write_example(output, first_example, FIRST_EXAMPLE, "artifacts/first", "first-example.json")
 
 
 if __name__ == "__main__":

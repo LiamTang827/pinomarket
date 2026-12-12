@@ -14,7 +14,12 @@ let submitting = false;
 let needTicketParams = false;
 let pollTimer = null;
 let exampleError = "";
-let exampleLimit = 60;
+const cases = {
+  "bob-first": { path: "./api/example.json", explanation: "Bob 的订单先执行，买走了 7 份。轮到 Alice 时，10 份库存只剩 3 份。" },
+  "alice-first": { path: "./api/first-example.json", explanation: "两人都愿意按每份 60 分买入。Alice 的订单先执行，买足了 7 份，Bob 买到剩余的 3 份。" },
+  "below-price": { path: "./api/limit-example.json", explanation: "Bob 先买走 7 份。还有 3 份可买，但 Alice 最多愿付 59 分，低于 60 分卖价，因此没有成交。" },
+};
+let exampleCase = "bob-first";
 let exampleRequest = 0;
 
 const stageNames = {
@@ -185,16 +190,46 @@ receiptTabs.addEventListener("click", (event) => {
   selected = button.dataset.receipt;
   renderReceipt();
 });
+function renderAllocation(market) {
+  const target = $("case-allocation");
+  const groups = [
+    { name: "Alice", count: market.yes_shares.alice, color: "alice" },
+    { name: "Bob", count: market.yes_shares.bob, color: "bob" },
+    { name: "未售出", count: market.locked_seller_inventory, color: "remaining" },
+  ];
+  const strip = element("div", null, "share-strip");
+  strip.setAttribute("aria-hidden", "true");
+  const legend = element("ul", null, "share-legend");
+  for (const group of groups) {
+    for (let i = 0; i < group.count; i++) strip.append(element("i", null, group.color));
+    legend.append(element("li", group.name + " " + group.count + " 份", group.color));
+  }
+  target.replaceChildren(element("p", cases[exampleCase].explanation), strip, legend);
+  target.hidden = false;
+}
 async function loadExample() {
   const sequence = ++exampleRequest;
   historical = null;
   exampleError = "";
   renderReceipt();
-  const path = exampleLimit === 59 ? "./api/limit-example.json" : "./api/example.json";
+  $("case-allocation").hidden = true;
+  const path = cases[exampleCase].path;
   try {
     const loaded = await request(archiveMode ? path : "/api/example");
     if (sequence !== exampleRequest) return;
     if (!loaded.orders?.some((order) => order.verified)) throw new Error("服务暂未提供可核验的公开样本。");
+    if (archiveMode) {
+      const proofPath = safeArtifact(loaded.artifacts?.proof);
+      if (!proofPath) throw new Error("样本缺少公开证明。");
+      const proof = await request(proofPath);
+      if (sequence !== exampleRequest) return;
+      const market = proof.snapshot?.market;
+      const counts = [market?.yes_shares?.alice, market?.yes_shares?.bob, market?.locked_seller_inventory];
+      if (!counts.every((n) => Number.isInteger(n) && n >= 0) || counts.reduce((a, b) => a + b, 0) !== 10) {
+        throw new Error("无法读取样本中的库存分配。");
+      }
+      renderAllocation(market);
+    }
     historical = loaded;
   } catch (error) {
     if (sequence !== exampleRequest) return;
@@ -322,19 +357,18 @@ if (archiveMode) {
   document.body.classList.add("archive");
   form.hidden = true;
   $("archive-guide").hidden = false;
-  $("trade-title").textContent = "试验设置";
-  document.querySelector('.navigation a[href="#trade"]').textContent = "试验设置";
+  $("trade-title").textContent = "试验条件";
   $("archive-picks").hidden = false;
   $("archive-picks").addEventListener("click", (event) => {
-    const picked = event.target.closest("button[data-example-limit]");
-    if (!picked || Number(picked.dataset.exampleLimit) === exampleLimit) return;
-    exampleLimit = Number(picked.dataset.exampleLimit);
+    const picked = event.target.closest("button[data-example-case]");
+    if (!picked || picked.dataset.exampleCase === exampleCase) return;
+    exampleCase = picked.dataset.exampleCase;
     for (const option of $("archive-picks").querySelectorAll("button")) {
       option.setAttribute("aria-pressed", String(option === picked));
     }
     loadExample();
   });
-  $("intro-copy").textContent = "查看已完成的加密买单，核对批内位置和成交结果，下载材料独立验单。";
+  $("intro-copy").textContent = "同样以每份 60 分申请买入 7 份，为什么 Alice 有时买到 7 份，有时只买到 3 份？切换真实试验，看看顺序与限价怎样改变成交。";
   document.querySelector(".skip").href = "#receipt";
   document.querySelector(".skip").textContent = "跳到验单记录";
   $("copy-command").addEventListener("click", async () => {
@@ -348,15 +382,6 @@ if (archiveMode) {
     status.hidden = false;
   });
 }
-function highlightNavigation() {
-  const target = ["#trade", "#receipt", "#protocol"].includes(location.hash) ? location.hash : (archiveMode ? "#receipt" : "#trade");
-  for (const link of document.querySelectorAll(".navigation a")) {
-    if (link.hash === target) link.setAttribute("aria-current", "location");
-    else link.removeAttribute("aria-current");
-  }
-}
-window.addEventListener("hashchange", highlightNavigation);
-highlightNavigation();
 updateTicket();
 loadExample();
 const previous = archiveMode ? null : savedID();
