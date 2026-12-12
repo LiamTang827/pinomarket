@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError
@@ -51,6 +52,29 @@ def request(base, path, body=None):
 
 
 class ShowcaseTest(unittest.TestCase):
+    def test_paper_account_over_http(self):
+        order = {"market": "brazil", "side": "yes", "quantity": 10, "action": "buy",
+                 "request_id": str(uuid.uuid4())}
+        with tempfile.TemporaryDirectory() as tmp:
+            with running_server(tmp) as base:
+                self.assertEqual(request(base, "/api/portfolio"), (200, {"cash": 100000, "trades": []}))
+                external = Request(base + "/api/trades", data=json.dumps(order).encode(),
+                                   headers={"Origin": "https://example.org", "Content-Type": "application/json"})
+                with self.assertRaises(HTTPError) as denied:
+                    HTTP.open(external, timeout=10)
+                self.assertEqual(denied.exception.code, 403)
+                denied.exception.close()
+                self.assertEqual(request(base, "/api/trades", {**order, "price": 1})[0], 400)
+                status, bought = request(base, "/api/trades", order)
+                self.assertEqual((status, bought["cash"], len(bought["trades"])), (200, 99760, 1))
+                self.assertEqual(request(base, "/api/trades", order), (200, bought))
+            with running_server(tmp) as base:
+                self.assertEqual(request(base, "/api/portfolio"), (200, bought))
+                sale = {**order, "action": "sell", "request_id": str(uuid.uuid4())}
+                status, sold = request(base, "/api/trades", sale)
+                self.assertEqual((status, sold["cash"], len(sold["trades"])), (200, 100000, 2))
+                self.assertEqual(request(base, "/api/trades", {**sale, "request_id": str(uuid.uuid4())})[0], 400)
+
     def test_trial_and_persisted_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
