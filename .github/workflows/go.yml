@@ -21,3 +21,10 @@ jobs:
         run: python3 showcase/test_evidence.py
       - name: Verify the showcase API and downloadable order receipt
         run: python3 showcase/test_server.py
+      - name: Check validator sessions and indexed proofs
+        run: python3 showcase/test_operator.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check admission signatures in Web Crypto
+        run: node --test showcase/test_receipt.cjs

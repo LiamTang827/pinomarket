@@ -6,7 +6,9 @@
 
 **Whitepaper v0.1** · [Read in Chinese](docs/whitepaper/Pinomarket-v0.1.zh-CN.md) · [PDF](docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf)
 
-Pinomarket is building a decentralized prediction market. Try a trade with demo points or inspect the evidence from a five-validator ordering trial. [Open the public market](https://liamtang827.github.io/pinomarket/) · [Verify an order](https://liamtang827.github.io/pinomarket/verify.html)
+Pinomarket is building a decentralized prediction market. Trade with demo points, run a local validator set and check how the network ordered two competing encrypted orders.
+
+[Markets](https://liamtang827.github.io/pinomarket/) · [Validators](https://liamtang827.github.io/pinomarket/validators.html) · [Explorer](https://liamtang827.github.io/pinomarket/explorer.html) · [Order receipts](https://liamtang827.github.io/pinomarket/verify.html)
 
 ## Try the market in your browser
 
@@ -22,6 +24,12 @@ Each network fixes one listing ID, YES price, validator set and ordering policy 
 
 After building `bin/pinocchio`, run `python3 showcase/test_evidence.py` to audit all market archives. To record missing examples, use `python3 showcase/record_markets.py --jobs 2`. Each network uses a fresh local key set. The recorder copies only the public manifest and Alice's order proof into `examples/markets/<id>/`.
 
+### Follow a validator through a batch
+
+Open [Bitcoin · node-6](https://liamtang827.github.io/pinomarket/validators.html?market=bitcoin&node=node-6). Inspect its time vote, admission promise, inclusion in a selected list and decryption share for Alice's order. Open the batch to compare the two fills. [Explorer](https://liamtang827.github.io/pinomarket/explorer.html?market=bitcoin) accepts a batch ID, a ciphertext ID or a validator public key. Each run generates fresh keys, so the same slot can represent different signers.
+
+The public site serves recorded trials. The browser checks Alice's admission promises against the supplied manifest with Web Crypto (Ed25519). The Go verifier checks the full order proof before publication and when indexing local runs. A successful browser check alone does not establish the locked order or the fill.
+
 ### Run the local market
 
 On macOS or Linux, install Go 1.23+, a C compiler and Python 3.9+, then run this from the repository root. The first build downloads the pinned Go dependencies.
@@ -31,6 +39,10 @@ On macOS or Linux, install Go 1.23+, a C compiler and Python 3.9+, then run this
 ```
 
 The local server persists one demo market account in its data directory. All browsers connected to that instance share its balance, positions and trade history. [Open the local market](http://127.0.0.1:8787/)
+
+1. In the [local validator console](http://127.0.0.1:8787/validators.html?market=bitcoin&node=node-6), select a market and a slot. Click **启动本地节点**. The server starts all five or seven processes on this machine. Follow the selected process's key, connectivity and block height.
+2. Click **发起测试批次** when ready. Bob and Alice each request seven YES shares from ten at the market's test price. The operator can stop the run. An idle network shuts down after ten minutes.
+3. Once the batch finishes, the processes exit automatically. Open the result in [local Explorer](http://127.0.0.1:8787/explorer.html), check the signatures and follow a signer back to its contribution. Local history stays on your machine.
 
 In [the local replay](http://127.0.0.1:8787/#ordering/brazil), switch which test wallet submits first and run a fresh network. Compare its verified fills against the original trial. Neither run changes your paper account.
 

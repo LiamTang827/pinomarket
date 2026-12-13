@@ -164,7 +164,8 @@ footer { margin:32px 0 0; border-top:1px solid var(--line); }
   .brand { height:57px; }
   .brand img { width:31px; height:31px; }
   .brand span { font-size:27px; }
-  .navigation { order:3; width:100%; gap:22px; margin:0; }
+  .navigation { order:3; width:100%; gap:10px; margin:0; justify-content:space-between; }
+  .navigation a { font-size:clamp(12px,3.5vw,14px); }
   .navigation a { padding:6px 0 9px; }
   .intro { display:block; padding:27px 0 21px; }
   .intro h1 { font-size:37px; margin:8px 0; }

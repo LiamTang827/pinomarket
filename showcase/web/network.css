@@ -1,0 +1,13 @@
+.network .network-paper { margin-left:auto; border:1px solid #dce3f0; background:white; border-radius:9px; padding:8px 14px; font-size:13px; font-weight:600; white-space:nowrap; color:#475b7a; }
+.network .network-paper:hover { color:var(--blue); border-color:#b5c7f5; }
+.network .network-loading { padding:68px 0; text-align:center; color:var(--muted); }
+.network main.wrap { min-height:calc(100vh - 225px); }
+.network .footer-in { margin-top:48px; }
+@media (max-width:810px) {
+  .network .top { grid-template-columns:1fr auto; }
+  .network .network-paper { grid-row:1; grid-column:2; padding:6px 12px; }
+  .network .top nav { grid-row:2; }
+}
+@media (max-width:660px) {
+  .network .top nav { margin-top:5px; }
+}

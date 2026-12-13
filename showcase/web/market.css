@@ -356,4 +356,17 @@ summary { font-weight: 620; cursor:pointer; }
   .costs { margin-bottom: 15px; }
   #actions { margin-bottom:14px; }
 }
+@media (min-width:811px) and (max-width:1070px) {
+  .top { gap:18px; }
+  .top nav { gap:14px; }
+  .top .search { flex:1; min-width:112px; width:auto; }
+  .top .brand { font-size:22px; gap:6px; }
+  .top .brand img { width:30px; height:30px; }
+  .top nav a { font-size:13px; }
+  .top .wallet-icon, .top kbd { display:none; }
+}
+@media (max-width:660px) {
+  .top nav { gap:9px; justify-content:space-between; }
+  .top nav a { font-size:clamp(12px,3.5vw,14px); }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none; } }

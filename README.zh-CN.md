@@ -6,7 +6,9 @@
 
 **白皮书 v0.1** · [阅读中文正文](docs/whitepaper/Pinomarket-v0.1.zh-CN.md) · [PDF](docs/whitepaper/Pinomarket-v0.1.zh-CN.pdf)
 
-Pinomarket 的目标是做一个去中心化预测市场。你可以用模拟积分交易，也可以核对一笔由五个验证者处理的订单。[进入公开市场](https://liamtang827.github.io/pinomarket/) · [查看排序验证](https://liamtang827.github.io/pinomarket/verify.html)
+Pinomarket 的目标是做一个去中心化预测市场。你可以用模拟积分交易，也可以在本机运行验证节点，核对两笔竞争同一份库存的加密订单如何排序和成交。
+
+[市场](https://liamtang827.github.io/pinomarket/) · [验证节点](https://liamtang827.github.io/pinomarket/validators.html) · [批次浏览器](https://liamtang827.github.io/pinomarket/explorer.html) · [排序验证](https://liamtang827.github.io/pinomarket/verify.html)
 
 ## 在浏览器里下一笔测试订单
 
@@ -27,6 +29,12 @@ Pinomarket 的目标是做一个去中心化预测市场。你可以用模拟积
 
 证明覆盖该试验的排序和执行。事件描述及裁定规则未签入。每个试验有独立的队列与余额，尚未实现共享抵押的跨市场交易。
 
+### 从一个节点追到一笔订单
+
+打开[比特币市场的 node-6](https://liamtang827.github.io/pinomarket/validators.html?market=bitcoin&node=node-6)，查看它对 Alice 这笔订单的四项贡献。点击「查看批次与签名」比较两笔成交。[批次浏览器](https://liamtang827.github.io/pinomarket/explorer.html?market=bitcoin)支持按批次编号、密文标识或节点公钥查找。每次试验都重新生成密钥，同名席位可能对应不同的签署人。
+
+公开站展示已签名的历史记录。浏览器使用 Web Crypto（Ed25519），根据下载的网络清单核对 Alice 的受理承诺。仅凭这些承诺无法确认最终顺序和成交结果。发布公开档案和收录本地记录时，服务用 Go 验证器核对完整订单证明。
+
 ### 启动本地市场
 
 在 macOS 或 Linux 上安装 Go 1.23 或更高版本、C 编译器和 Python 3.9 或更高版本，然后在仓库根目录运行以下命令。首次构建会下载固定版本的 Go 依赖。
@@ -36,6 +44,10 @@ Pinomarket 的目标是做一个去中心化预测市场。你可以用模拟积
 ```
 
 本地服务将一个模拟市场账户保存在数据目录中。连接到同一服务的浏览器共享余额、持仓和成交记录。[打开本地市场](http://127.0.0.1:8787/)
+
+1. 在[本地验证节点页](http://127.0.0.1:8787/validators.html?market=bitcoin&node=node-6)选择市场和席位，点「启动本地节点」。服务在同一台机器上启动全部 5 或 7 个进程，页面显示所选节点的公钥、连接状态和区块高度。
+2. 就绪后点「发起测试批次」。Bob 和 Alice 各按该市场的测试报价买 7 份 YES，库存共 10 份。你可以手动停止，节点就绪后空闲 10 分钟也会自动关闭。
+3. 批次结束后进程自动退出。点开结果，进入[本地批次浏览器](http://127.0.0.1:8787/explorer.html)核对签名，再点签署节点回到对应的贡献记录。本地历史只保存在本机。
 
 在[本地市场回放](http://127.0.0.1:8787/#ordering/brazil)中，点击「让 Bob 先提交」可以交换提交顺序，启动一组新进程，按照同一价格和库存重跑。页面显示实际锁定的顺序，可切回历史记录比较。重跑不会修改模拟持仓或覆盖原始档案。
 
