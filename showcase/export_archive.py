@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import shutil
 
-from server import EXAMPLE, PUBLIC_FILES, REPO, STATIC, load_example, verify_example
+from server import EXAMPLE, PUBLIC_FILES, REPO, STATIC, load_example, market_archive, verify_example
 
 
 LIMIT_EXAMPLE = REPO / "examples" / "ordering-pilot-limit"
@@ -25,6 +25,7 @@ def write_example(output, example, source, artifact_dir, api_name):
 
 
 def export_archive(output):
+    trials, files = market_archive()
     example = load_example()
     limit_example = verify_example(LIMIT_EXAMPLE, LIMIT_PACKET, 7, 59)
     first_example = verify_example(FIRST_EXAMPLE, FIRST_PACKET, 7, 60)
@@ -52,6 +53,11 @@ def export_archive(output):
             shutil.copyfile(source, destination)
 
     (output / "api").mkdir()
+    (output / "api" / "market-evidence.json").write_text(json.dumps(trials) + "\n", encoding="utf-8")
+    for route, source in files.items():
+        destination = output / route.lstrip("/")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
     write_example(output, example, EXAMPLE, "artifacts", "example.json")
     write_example(output, limit_example, LIMIT_EXAMPLE, "artifacts/limit", "limit-example.json")
     write_example(output, first_example, FIRST_EXAMPLE, "artifacts/first", "first-example.json")

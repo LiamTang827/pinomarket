@@ -14,6 +14,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from evidence import load_evidence
 from market import MarketLedger, TradeError
 from pilot import run_pilot
 
@@ -32,6 +33,8 @@ STATIC = {
     "/markets.json": (WEB / "markets.json", "application/json; charset=utf-8"),
     "/market.js": (WEB / "market.js", "text/javascript; charset=utf-8"),
     "/market.css": (WEB / "market.css", "text/css; charset=utf-8"),
+    "/ordering.js": (WEB / "ordering.js", "text/javascript; charset=utf-8"),
+    "/ordering.css": (WEB / "ordering.css", "text/css; charset=utf-8"),
     "/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
     "/styles.css": (WEB / "styles.css", "text/css; charset=utf-8"),
     "/assets/logo.png": (REPO / "docs/assets/pinomarket-logo.png", "image/png"),
@@ -71,6 +74,19 @@ def load_example():
     return verify_example(EXAMPLE, EXAMPLE_PACKET, 7, 60)
 
 
+def market_archive():
+    """Verify each recorded market before exposing its summary or downloads."""
+    trials, files = {}, {}
+    for market in json.loads((WEB / "markets.json").read_bytes()):
+        slug = market["id"]
+        if slug in trials or not re.fullmatch("[a-z0-9-]{1,48}", slug):
+            raise ValueError("Invalid or duplicate market identifier")
+        trials[slug] = load_evidence(REPO, market)
+        for filename in ("manifest.json", "alice-proof.json"):
+            files[f"/artifacts/markets/{slug}/{filename}"] = REPO / "examples/markets" / slug / filename
+    return trials, files
+
+
 def save_state(directory, state):
     path = directory / "state.tmp"
     path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
@@ -108,7 +124,7 @@ class Runs:
                 save_state(path.parent, state)
         return state
 
-    def start(self, quantity, limit):
+    def start(self, quantity, limit, market=None, first=None):
         with self.lock:
             if self.stop.is_set():
                 raise RuntimeError("服务正在关闭。")
@@ -119,6 +135,8 @@ class Runs:
             path.mkdir(mode=0o700)
             state = dict(id=run_id, mode="live", stage="starting", quantity=quantity,
                          limit=limit, artifacts={})
+            if market:
+                state.update(market=market["market"], first=first, nodes=market["nodes"])
             save_state(path, state)
             self.active = run_id
             self.thread = threading.Thread(
@@ -127,7 +145,15 @@ class Runs:
             return state
 
     def execute(self, path, state):
+        config = {}
+        if "market" in state:
+            config = dict(listing=state["market"], price=state["limit"], nodes=state["nodes"],
+                          alice_first=state["first"] == "alice")
+
         def update(fields):
+            if fields["stage"] == "verified" and config:
+                trial = dict(id=state["market"], yes=state["limit"], nodes=state["nodes"])
+                fields["evidence"] = load_evidence(REPO, trial, path / "public-artifacts")
             with self.lock:
                 state.update(fields)
                 state["artifacts"] = {
@@ -139,7 +165,7 @@ class Runs:
                 save_state(path, state)
 
         try:
-            run_pilot(REPO, path, state["quantity"], state["limit"], update, self.stop)
+            run_pilot(REPO, path, state["quantity"], state["limit"], update, self.stop, **config)
             if state["stage"] != "verified":
                 raise RuntimeError("试验结束时还未取得可验证的订单证明。")
         except Exception as error:
@@ -209,6 +235,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in STATIC:
             return self.send_file(*STATIC[path])
+        if path == "/api/market-evidence.json":
+            return self.json(200, self.server.trials)
+        if path in self.server.trial_files:
+            source = self.server.trial_files[path]
+            return self.send_file(source, "application/json", source.name)
         if path == "/api/portfolio":
             if not self.local_origin():
                 return self.json(403, {"error": "请从本地 Pinomarket 页面访问模拟账户。"})
@@ -236,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json(404, {"error": "找不到这个页面或试验记录。"})
 
     def do_POST(self):
-        if self.path not in ("/api/runs", "/api/trades"):
+        if self.path not in ("/api/runs", "/api/trades", "/api/market-trials"):
             return self.json(404, {"error": "找不到这个接口。"})
         if not self.local_origin():
             return self.json(403, {"error": "请从本地 Pinomarket 页面提交订单。"})
@@ -257,6 +288,16 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 return self.json(503, {"error": "模拟账户暂时不可用，请用同一请求编号重试。"})
             return self.json(200, result)
+        trial = None
+        first = None
+        if self.path == "/api/market-trials":
+            if (not isinstance(order, dict) or set(order) != {"market", "first"}
+                    or not isinstance(order["market"], str) or order["market"] not in self.server.trials
+                    or order["first"] not in ("alice", "bob")):
+                return self.json(400, {"error": "请选择已有市场和先提交的测试账户。"})
+            trial = self.server.trials[order["market"]]
+            first = order["first"]
+            order = {"quantity": 7, "limit": trial["price"]}
         try:
             if not isinstance(order, dict) or set(order) != {"quantity", "limit"}:
                 raise ValueError()
@@ -267,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError, RecursionError):
             return self.json(400, {"error": "数量须为 1 至 10 的整数，限价须为 1 至 100 个模拟分币的整数。"})
         try:
-            state = self.server.runs.start(quantity, limit)
+            state = self.server.runs.start(quantity, limit, trial, first)
         except Busy as error:
             return self.json(409, {"error": "已有试验正在运行，请等它结束后再提交。", "run_id": error.run_id})
         except RuntimeError as error:
@@ -284,6 +325,7 @@ def main():
     example = load_example()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.example = example
+        server.trials, server.trial_files = market_archive()
         server.runs = Runs(args.data_dir.resolve())
         def stop_server(signum, frame):
             server.runs.stop.set()

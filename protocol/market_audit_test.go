@@ -137,3 +137,27 @@ func TestAuditMarketDoesNotMutateInputs(t *testing.T) {
 		t.Fatal("audit mutated its inputs")
 	}
 }
+
+func TestCustomListingPriceAndExhaustion(t *testing.T) {
+	offer := Listing{ID: "test-yes", PriceCents: 99}
+	orders := []Order{
+		{Owner: "alice", Kind: "buy", Listing: offer.ID, Quantity: 7, Limit: 98},
+		{Owner: "bob", Kind: "buy", Listing: offer.ID, Quantity: 7, Limit: 99},
+		{Owner: "alice", Nonce: 1, Kind: "buy", Listing: offer.ID, Quantity: 7, Limit: 100},
+	}
+	m := NewMarket()
+	var results []Result
+	for _, o := range orders {
+		results = append(results, m.ExecuteListing(o, offer))
+	}
+	if results[0].Status != "limit_not_met" || results[1].Cost != 693 || results[2].Cost != 297 ||
+		results[2].Status != "partially_filled" || m.Cash["seller"] != 990 || m.Inventory != 0 {
+		t.Fatalf("unexpected execution %+v / %+v", results, m)
+	}
+	if err := AuditListing(orders, results, nil, m, offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := AuditMarket(orders, results, nil, m); err == nil {
+		t.Fatal("default listing accepted a custom market's results")
+	}
+}

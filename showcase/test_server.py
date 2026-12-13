@@ -52,6 +52,34 @@ def request(base, path, body=None):
 
 
 class ShowcaseTest(unittest.TestCase):
+    def test_market_archive_and_trial(self):
+        with tempfile.TemporaryDirectory() as tmp, running_server(tmp) as base:
+            status, archive = request(base, "/api/market-evidence.json")
+            self.assertEqual(status, 200)
+            market = archive["bitcoin"]
+            self.assertEqual((market["nodes"], market["quorum"], market["threshold"]), (7, 5, 4))
+            folder = "/artifacts/markets/bitcoin/"
+            self.assertEqual(request(base, folder + "manifest.json")[1]["context"], market["context"])
+            self.assertEqual(request(base, folder + "alice-proof.json")[1]["snapshot"]["context"], market["context"])
+            self.assertEqual(request(base, folder + "node.json")[0], 404)
+            args = {"market": "bitcoin", "first": "alice"}
+            for change in ({"first": "mallory"}, {"market": []}, {"market": "../unknown"}, {"price": 1}):
+                self.assertEqual(request(base, "/api/market-trials", {**args, **change})[0], 400)
+            status, state = request(base, "/api/market-trials", args)
+            self.assertEqual(status, 202)
+            deadline = time.monotonic() + 180
+            while state["stage"] not in ("failed", "verified") and time.monotonic() < deadline:
+                time.sleep(1)
+                status, state = request(base, "/api/runs/" + state["id"])
+                self.assertEqual(status, 200)
+            self.assertEqual(state["stage"], "verified", state.get("error"))
+            new = state["evidence"]
+            self.assertNotEqual(new["context"], market["context"])
+            self.assertEqual((new["market"], new["price"], new["nodes"]), ("bitcoin", market["price"], 7))
+            self.assertEqual([o["filled"] for o in new["orders"]], [7, 3])
+            self.assertEqual(request(base, "/api/portfolio")[1]["trades"], [])
+            self.assertEqual(request(base, "/api/market-evidence.json")[1]["bitcoin"], market)
+
     def test_paper_account_over_http(self):
         order = {"market": "brazil", "side": "yes", "quantity": 10, "action": "buy",
                  "request_id": str(uuid.uuid4())}

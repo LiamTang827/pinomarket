@@ -1,5 +1,23 @@
 package protocol
 
+import "regexp"
+
+// Listing fixes one simulated YES offer for the lifetime of a network.
+type Listing struct {
+	ID         string
+	PriceCents int64
+}
+
+var listingSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+func (l Listing) Valid() bool {
+	return len(l.ID) <= 48 && listingSlug.MatchString(l.ID) && l.PriceCents >= 1 && l.PriceCents <= 99
+}
+
+func DefaultListing() Listing {
+	return Listing{ID: "yes-1", PriceCents: 60}
+}
+
 type Result struct {
 	Order  string `json:"order"`
 	Status string `json:"status"`
@@ -18,8 +36,13 @@ func NewMarket() *Market {
 	return &Market{Cash: map[string]int64{"alice": 1000, "bob": 1000, "carol": 1000, "seller": 0}, Shares: map[string]int64{"alice": 0, "bob": 0, "carol": 0, "seller": 0}, Inventory: 10, processed: map[string]bool{}}
 }
 
-// One pre-funded listing, price 60 cents. No minting, AMM, oracle, or external chain.
+// Execute retains the original fixed offer for research scenarios.
 func (m *Market) Execute(o Order) Result {
+	return m.ExecuteListing(o, DefaultListing())
+}
+
+// ExecuteListing uses the offer from the trusted manifest, never the buyer's own quote.
+func (m *Market) ExecuteListing(o Order, offer Listing) Result {
 	if m.processed == nil {
 		m.processed = map[string]bool{}
 	}
@@ -29,7 +52,7 @@ func (m *Market) Execute(o Order) Result {
 		return r
 	}
 	m.processed[o.Ref()] = true
-	if o.Listing != "yes-1" {
+	if !offer.Valid() || o.Listing != offer.ID {
 		return r
 	}
 	if o.Kind == "cancel" {
@@ -58,18 +81,18 @@ func (m *Market) Execute(o Order) Result {
 		r.Status = "no_inventory"
 		return r
 	}
-	if o.Limit < 60 {
+	if o.Limit < offer.PriceCents {
 		r.Status = "limit_not_met"
 		return r
 	}
 	fill := min(o.Quantity, m.Inventory)
 	// All-or-fail funds check for the fill available at execution; no pre-reservation.
-	if m.Cash[o.Owner] < fill*60 {
+	if m.Cash[o.Owner] < fill*offer.PriceCents {
 		r.Status = "insufficient_funds"
 		return r
 	}
-	m.Cash[o.Owner] -= fill * 60
-	m.Cash["seller"] += fill * 60
+	m.Cash[o.Owner] -= fill * offer.PriceCents
+	m.Cash["seller"] += fill * offer.PriceCents
 	m.Shares[o.Owner] += fill
 	m.Inventory -= fill
 	r.Status = "filled"
@@ -77,6 +100,6 @@ func (m *Market) Execute(o Order) Result {
 		r.Status = "partially_filled"
 	}
 	r.Filled = fill
-	r.Cost = fill * 60
+	r.Cost = fill * offer.PriceCents
 	return r
 }

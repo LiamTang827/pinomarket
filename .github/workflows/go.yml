@@ -17,5 +17,7 @@ jobs:
         run: bash scripts/ordering-pilot.sh runs/ci-pilot
       - name: Check market balances and concurrent orders
         run: python3 showcase/test_market.py
+      - name: Audit each market's signed ordering trial
+        run: python3 showcase/test_evidence.py
       - name: Verify the showcase API and downloadable order receipt
         run: python3 showcase/test_server.py

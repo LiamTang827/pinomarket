@@ -29,6 +29,7 @@ const paths = {
   sort: "M7 4v16m-4-4 4 4 4-4m6 4V4m-4 4 4-4 4 4",
   down: "M6 9l6 6 6-6",
   right: "M4 12h16m-6-6 6 6-6 6",
+  nodes: "M15 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M7 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M23 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M5.5 15.3l5-7.7m3 0 5 7.7M7 18h10",
   shield: "M12 2 4 5v6c0 5 3 9 8 11 5-2 8-6 8-11V5zM8 12l3 3 5-6",
   close: "M6 6l12 12M6 18 18 6",
   check: "M5 12l5 5L20 7",
@@ -105,6 +106,7 @@ function renderSpotlight() {
     <h2><button data-open="${market.id}">巴西能夺得 2030 年<br>世界杯冠军吗？</button></h2>
     <div class="hero-price"><strong>${market.yes}%</strong> 夺冠概率 ${delta(market)}</div>
     ${sides(market)}
+    ${orderingStrip(market)}
   </div>
   <button data-save="${market.id}" class="icon-button save hero-save" aria-label="${starred ? "取消收藏" : "收藏"}${market.title}" aria-pressed="${starred}">${icon("bookmark")}</button>`;
   byId("leaders").innerHTML = [...markets].sort((a,b) => Math.abs(b.change) - Math.abs(a.change))
@@ -123,6 +125,7 @@ function card(m) {
     <div class="card-stats"><strong>${m.yes}%</strong>${delta(m)}${lineChart(m)}</div>
     ${sides(m)}
     <div class="card-foot"><span>${icon("bars")} ${volume(m)} 交易量</span><span>${icon("time")} ${m.end.replaceAll("-", ".")} 截止</span></div>
+    ${orderingStrip(m)}
   </article>`;
 }
 function renderGrid() {
@@ -192,7 +195,7 @@ function initBrowse() {
     const btn = event.target.closest("button");
     if (!btn) return;
     const data = btn.dataset;
-    if (data.open) openTrade(data.open, data.choice, data.intent);
+    if (data.open) openTrade(data.open, data.choice, data.intent, data.panel);
     if (data.save) {
       if (saved.has(data.save)) saved.delete(data.save);
       else saved.add(data.save);
@@ -266,6 +269,10 @@ function route() {
   byId("portfolio-link").setAttribute("aria-current",portfolio ? "page" : "false");
   document.title = portfolio ? "我的持仓 · Pinomarket" : "Pinomarket · 预测市场";
   if (ticket.open && !processing) ticket.close();
+  const target = location.hash.match(/^#(ordering|nodes)\/([a-z0-9-]+)$/);
+  if (target && !processing && markets.some(m => m.id === target[2])) {
+    openTrade(target[2], "yes", "buy", target[1]);
+  }
   window.scrollTo(0,0);
 }
 function notify(message) {
@@ -384,7 +391,7 @@ function showChart(market) {
   };
   chart.onpointerleave = () => { marker.hidden = true; };
 }
-function openTrade(id,side = "yes",action = "buy") {
+function openTrade(id,side = "yes",action = "buy",panel = "trade") {
   const market = markets.find(item=>item.id===id);
   order = {market,action,side};
   pendingRequest = null;
@@ -397,13 +404,12 @@ function openTrade(id,side = "yes",action = "buy") {
   byId("rule").textContent = market.rule;
   byId("quantity").value = action === "sell" ? maximum() : 10;
   byId("rules").open = true;
-  byId("trade-content").hidden = false;
-  byId("completed").hidden = true;
-  recalculate();
+  showPanel(panel);
   ticket.showModal();
   ticket.scrollTop = 0;
 }
 function initTicket() {
+  initOrdering();
   ticket.addEventListener("cancel", e => {if (processing) e.preventDefault();});
   byId("close").onclick = byId("continue").onclick = () => {if (!processing) ticket.close();};
   byId("view-trades").onclick = () => {
@@ -447,6 +453,7 @@ function initTicket() {
       byId("outcome").textContent = `${actionName(action)}「${outcomeName(side)}」${quantity} 份，${action==="buy" ? "支付" : "收回"} ${points(receipt.total)} 积分`;
       byId("cash-after").textContent = "可用余额 " + points(account.cash) + " 积分";
       byId("trade-content").hidden = true;
+      byId("ticket-nav").hidden = true;
       byId("completed").hidden = false;
       byId("view-trades").textContent = action === "buy" ? "查看持仓" : "查看成交";
       byId("view-trades").focus();
@@ -470,7 +477,7 @@ async function start() {
       localStorage.setItem("pinomarket.storage-test","1");
       localStorage.removeItem("pinomarket.storage-test");
     } catch { memoryOnly = publicSite; }
-    markets = await jsonRequest("./markets.json");
+    [markets] = await Promise.all([jsonRequest("./markets.json"), loadTrials()]);
     account = publicSite ? readBrowserAccount() : await jsonRequest("./api/portfolio");
     byId("positions-tab").onclick = () => selectTab(false);
     byId("activity-tab").onclick = () => selectTab(true);

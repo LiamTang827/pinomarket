@@ -14,6 +14,14 @@ Start with **1,000 demo points**. Browse simulated future events, search by keyw
 
 The public market saves your account in this browser’s local storage. Simulated buys and sells update that account directly, without validator processing or committee signatures. The **排序验证** page offers signed evidence from three trials. Alice and Bob each request 7 of the 10 shares available at 60 demo cents. Alice buys 7 when she goes first and 3 when she goes second. In the third trial her 59-cent limit puts the offer out of reach. [Verified order archive](https://liamtang827.github.io/pinomarket/verify.html)
 
+### Inspect a market's ordering trial
+
+Each card links to a separate signed run. Compare the [Brazil certificate times and fills](https://liamtang827.github.io/pinomarket/#ordering/brazil) or inspect [each Bitcoin validator's contribution](https://liamtang827.github.io/pinomarket/#nodes/bitcoin). The count describes five or seven validator processes on one machine in a recorded run. It gives no information about current uptime or independent operators.
+
+Each network fixes one listing ID, YES price, validator set and ordering policy at initialization. Earlier registered rounds keep priority. Within a round the network sorts eligible ciphertexts by certified ingress time, then by packet ID. The certificate cannot establish client click order. More signatures do not buy priority. The lottery example is hypothetical. Event text and resolution terms are outside the proof. Each trial has separate inventory and balances.
+
+After building `bin/pinocchio`, run `python3 showcase/test_evidence.py` to audit all market archives. To record missing examples, use `python3 showcase/record_markets.py --jobs 2`. Each network uses a fresh local key set. The recorder copies only the public manifest and Alice's order proof into `examples/markets/<id>/`.
+
 ### Run the local market
 
 On macOS or Linux, install Go 1.23+, a C compiler and Python 3.9+, then run this from the repository root. The first build downloads the pinned Go dependencies.
@@ -23,6 +31,8 @@ On macOS or Linux, install Go 1.23+, a C compiler and Python 3.9+, then run this
 ```
 
 The local server persists one demo market account in its data directory. All browsers connected to that instance share its balance, positions and trade history. [Open the local market](http://127.0.0.1:8787/)
+
+In [the local replay](http://127.0.0.1:8787/#ordering/brazil), switch which test wallet submits first and run a fresh network. Compare its verified fills against the original trial. Neither run changes your paper account.
 
 On the local **排序验证** page you can submit a separate test order. The server signs with Alice’s test wallet and starts five validator processes. They admit the encrypted orders, lock the sequence and reveal the results. The proof can be checked after the nodes stop. [Local ordering trial](http://127.0.0.1:8787/verify.html) · [Private-network operator and trader guide](docs/ORDERING_PILOT.zh-CN.md#邀请其他人运行节点)
 
