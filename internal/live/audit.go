@@ -128,7 +128,7 @@ func AuditState(m Manifest, s *State) error {
 	if resultIndex != len(s.Results) || openingIndex != len(s.Openings) || !equalStrings(expectedQueue, s.Queue) {
 		return errors.New("extra results/openings or queue mismatch")
 	}
-	if err := protocol.AuditMarket(orders, results, nil, s.Market); err != nil {
+	if err := protocol.AuditListing(orders, results, nil, s.Market, m.Policy.offer()); err != nil {
 		return err
 	}
 	for _, e := range s.Evidence {

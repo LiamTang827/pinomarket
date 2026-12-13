@@ -24,6 +24,8 @@ type InitOptions struct {
 	Ingress                                                             string
 	EVM                                                                 bool
 	Aion                                                                *AionPolicy
+	Listing                                                             string
+	PriceCents                                                          int64
 }
 
 func InitNetwork(dir string, o InitOptions) (Manifest, error) {
@@ -31,7 +33,11 @@ func InitNetwork(dir string, o InitOptions) (Manifest, error) {
 }
 
 func initNetwork(dir string, o InitOptions, hosts []consensus.ValidatorHost) (Manifest, error) {
-	if err := (Policy{Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion}).validateOrdering(); err != nil {
+	policy := Policy{Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion, EVM: o.EVM, Listing: o.Listing, PriceCents: o.PriceCents}
+	if err := policy.validateOffer(); err != nil {
+		return Manifest{}, err
+	}
+	if err := policy.validateOrdering(); err != nil {
 		return Manifest{}, err
 	}
 	if o.Ingress != "" && o.Ingress != IngressSoftware {
@@ -74,7 +80,9 @@ func initNetwork(dir string, o InitOptions, hosts []consensus.ValidatorHost) (Ma
 		return Manifest{}, err
 	}
 	f := (o.Nodes - 1) / 3
-	m := Manifest{Version: Domain, Session: session, Policy: Policy{Nodes: o.Nodes, Faults: f, Quorum: o.Nodes - f, Threshold: o.Threshold, QueueCapacity: o.QueueCapacity, ServiceCapacity: o.ServiceCapacity, WindowBlocks: o.WindowBlocks, Ordering: o.Ordering, Ingress: o.Ingress, Aion: o.Aion, EVM: o.EVM}, Users: map[string][]byte{}, Crypto: public}
+	policy.Nodes, policy.Faults, policy.Quorum, policy.Threshold = o.Nodes, f, o.Nodes-f, o.Threshold
+	policy.QueueCapacity, policy.ServiceCapacity, policy.WindowBlocks = o.QueueCapacity, o.ServiceCapacity, o.WindowBlocks
+	m := Manifest{Version: Domain, Session: session, Policy: policy, Users: map[string][]byte{}, Crypto: public}
 	private := make([]ed25519.PrivateKey, o.Nodes)
 	ingressPrivate := make([]ed25519.PrivateKey, o.Nodes)
 	evmPrivate := make([][]byte, o.Nodes)

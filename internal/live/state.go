@@ -246,7 +246,7 @@ func (s *State) Apply(m Manifest, t SignedTx, height int64) error {
 			if m.Policy.EVM {
 				s.Results = append(s.Results, protocol.Result{Order: opened.Order.Ref(), Status: "awaiting_evm"})
 			} else {
-				s.Results = append(s.Results, s.Market.Execute(opened.Order))
+				s.Results = append(s.Results, s.Market.ExecuteListing(opened.Order, m.Policy.offer()))
 			}
 		}
 		s.Queue = s.Queue[len(lock.Items):]

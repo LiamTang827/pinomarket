@@ -5,6 +5,14 @@ import "fmt"
 // AuditMarket 从明确的订单顺序独立推导成交和余额，检查已发布结果与最终状态。
 // 它不调用撮合器，也不修改调用者提供的订单、结果或账户数据。
 func AuditMarket(orders []Order, results []Result, initialCash map[string]int64, final *Market) error {
+	return AuditListing(orders, results, initialCash, final, DefaultListing())
+}
+
+// AuditListing independently replays a single genesis offer against the published fills.
+func AuditListing(orders []Order, results []Result, initialCash map[string]int64, final *Market, offer Listing) error {
+	if !offer.Valid() {
+		return fmt.Errorf("market audit: invalid listing terms")
+	}
 	if final == nil {
 		return fmt.Errorf("market audit: final market is nil")
 	}
@@ -29,7 +37,7 @@ func AuditMarket(orders []Order, results []Result, initialCash map[string]int64,
 	}
 
 	for i, order := range orders {
-		expected := state.apply(order)
+		expected := state.apply(order, offer)
 		if results[i] != expected {
 			return fmt.Errorf("market audit: result %d for %s: got %+v, want %+v", i, expected.Order, results[i], expected)
 		}
@@ -63,7 +71,7 @@ type marketAuditState struct {
 	seen      map[string]bool
 }
 
-func (s *marketAuditState) apply(order Order) Result {
+func (s *marketAuditState) apply(order Order, offer Listing) Result {
 	ref := fmt.Sprintf("%s:%d", order.Owner, order.Nonce)
 	expected := Result{Order: ref, Status: "invalid"}
 	if s.seen[ref] {
@@ -72,7 +80,7 @@ func (s *marketAuditState) apply(order Order) Result {
 	}
 	// 首次出现即消耗 owner:nonce，包括后续业务权限检查失败或其他业务拒绝的订单。
 	s.seen[ref] = true
-	if order.Listing != "yes-1" {
+	if order.Listing != offer.ID {
 		return expected
 	}
 	if order.Kind == "cancel" {
@@ -101,7 +109,7 @@ func (s *marketAuditState) apply(order Order) Result {
 		expected.Status = "no_inventory"
 		return expected
 	}
-	if order.Limit < 60 {
+	if order.Limit < offer.PriceCents {
 		expected.Status = "limit_not_met"
 		return expected
 	}
@@ -110,7 +118,7 @@ func (s *marketAuditState) apply(order Order) Result {
 	if fill > s.inventory {
 		fill = s.inventory
 	}
-	cost := fill * 60
+	cost := fill * offer.PriceCents
 	// 只检验当前库存对应的完整成交金额；余额不足时整单不成交。
 	if s.cash[order.Owner] < cost {
 		expected.Status = "insufficient_funds"

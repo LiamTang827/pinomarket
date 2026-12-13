@@ -32,6 +32,26 @@ type Policy struct {
 	Ingress         string      `json:"ingress,omitempty"`
 	EVM             bool        `json:"evm,omitempty"`
 	Aion            *AionPolicy `json:"aion,omitempty"`
+	Listing         string      `json:"listing,omitempty"`
+	PriceCents      int64       `json:"price_cents,omitempty"`
+}
+
+// Legacy manifests omit both fields. Keep their exact encoding for proof verification.
+func (p Policy) offer() protocol.Listing {
+	if p.Listing == "" && p.PriceCents == 0 {
+		return protocol.DefaultListing()
+	}
+	return protocol.Listing{ID: p.Listing, PriceCents: p.PriceCents}
+}
+
+func (p Policy) validateOffer() error {
+	if p.EVM && (p.Listing != "" || p.PriceCents != 0) {
+		return errors.New("EVM execution cannot use a local listing")
+	}
+	if !p.offer().Valid() {
+		return errors.New("provide a lowercase listing slug (1..48 characters) and a price of 1..99 cents")
+	}
+	return nil
 }
 
 func (p Policy) validateOrdering() error {
@@ -72,6 +92,9 @@ type Manifest struct {
 func (m Manifest) ContextID() string { m.Context = ""; return Hash(m) }
 func (m Manifest) Validate() error {
 	p := m.Policy
+	if err := p.validateOffer(); err != nil {
+		return err
+	}
 	if err := p.validateOrdering(); err != nil {
 		return err
 	}

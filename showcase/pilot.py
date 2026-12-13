@@ -1,4 +1,4 @@
-"""Run one local five-validator pilot and export independently verifiable results."""
+"""Run one local ordering pilot and export independently verifiable results."""
 
 import json
 import os
@@ -104,11 +104,20 @@ def _publish(source, output):
 
 
 def run_pilot(repo: Path, run_dir: Path, quantity: int, limit: int,
-              update: Callable[[dict], None], stop: threading.Event):
+              update: Callable[[dict], None], stop: threading.Event, *,
+              listing=None, price=60, nodes=5, alice_first=False, ports=None):
     if type(quantity) is not int or not 1 <= quantity <= 10:
         raise ValueError("Quantity must be an integer from 1 to 10.")
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Price limit must be an integer from 1 to 100.")
+    if type(nodes) is not int or not 4 <= nodes <= 10:
+        raise ValueError("A pilot requires 4 to 10 validators.")
+    if type(price) is not int or not 1 <= price <= 99:
+        raise ValueError("Listing price must be an integer from 1 to 99.")
+    base, api = ports or (os.environ.get("PINO_SHOWCASE_BASE_PORT", "36656"),
+                          os.environ.get("PINO_SHOWCASE_API_PORT", "38000"))
+    listing_args = ["-listing", listing] if listing else []
+    market_args = [*listing_args, "-price", str(price)] if listing else []
     binary = repo.resolve() / "bin" / "pinocchio"
     if not os.access(binary, os.X_OK):
         raise RuntimeError("Build bin/pinocchio before starting the ordering trial.")
@@ -122,13 +131,12 @@ def run_pilot(repo: Path, run_dir: Path, quantity: int, limit: int,
     with tempfile.TemporaryDirectory(dir=run_dir, prefix=".validator-run-") as tmp:
         workspace = Path(tmp)
         net = workspace / "network"
-        identities = [f"node-{i}" for i in range(1, 6)]
+        identities = [f"node-{i}" for i in range(1, nodes + 1)]
         hosts = ",".join(f"{name}=127.0.0.1" for name in identities)
         _network(binary, ["pilot-init", "-dir", net, "-validators", hosts,
-                          "-base-port", os.environ.get("PINO_SHOWCASE_BASE_PORT", "36656"),
-                          "-api-port", os.environ.get("PINO_SHOWCASE_API_PORT", "38000"),
+                          "-base-port", str(base), "-api-port", str(api),
                           "-window-blocks", "30", "-block-interval", "300ms",
-                          "-ordering", "aion", "-ingress", "software"], stop, validators)
+                          "-ordering", "aion", "-ingress", "software", *market_args], stop, validators)
         _publish(net / "public" / "manifest.json", public / "manifest.json")
         manifest = json.loads((public / "manifest.json").read_text())
         quorum = manifest["policy"]["quorum"]
@@ -145,11 +153,15 @@ def run_pilot(repo: Path, run_dir: Path, quantity: int, limit: int,
             _network(binary, ["ready", "-dir", public, "-timeout", "60s"], stop, validators, timeout=65)
             opened = json.loads(_network(binary, ["open", "-dir", public], stop, validators))
             update({"stage": "admitting", "round": opened["number"], "quorum": quorum})
-            for trader, shares, cap in (("bob", 7, 60), ("alice", quantity, limit)):
+            submissions = [("bob", 7, price), ("alice", quantity, limit)]
+            if alice_first:
+                submissions.reverse()
+            for trader, shares, cap in submissions:
                 client = net / "clients" / trader
                 receipt_path = client / "receipt.json"
                 _network(binary, ["submit", "-dir", client, "-owner", trader, "-quantity", str(shares),
-                                  "-limit", str(cap), "-nonce", "0", "-out", receipt_path], stop, validators)
+                                  "-limit", str(cap), "-nonce", "0", "-out", receipt_path,
+                                  *listing_args], stop, validators)
                 receipt = json.loads(receipt_path.read_text())
                 admission = json.loads(_network(binary, ["verify-receipt", "-dir", public, "-packet", receipt_path],
                                                 stop, validators))

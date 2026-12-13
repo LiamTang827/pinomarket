@@ -9,6 +9,8 @@
   <link rel="icon" href="./assets/logo.png">
   <link rel="preload" as="image" href="./assets/hero.jpg">
   <link rel="stylesheet" href="./market.css">
+  <link rel="stylesheet" href="./ordering.css">
+  <script defer src="./ordering.js"></script>
   <script defer src="./market.js"></script>
 </head>
 <body>
@@ -75,14 +77,14 @@
     </section>
     <aside class="protocol">
       <span class="protocol-mark" data-icon="shield"></span>
-      <div><h2>两人各买 7 份，库存只有 10 份。谁能买足？</h2><p>看看五个验证节点怎样在解密前锁定顺序，以及买家如何核对成交结果。</p></div>
+      <div><h2>排得早，就一定能买到吗？</h2><p>比较三轮五节点试验，看看锁定顺序、限价和剩余库存怎样一起决定成交。</p></div>
       <a href="./verify.html">探索排序协议 <span data-icon="right"></span></a>
     </aside>
   </main>
   <footer>
     <div class="wrap footer-in">
       <span>Pinomarket · 模拟市场</span>
-      <p>价格、走势和交易量均为示例数据。模拟积分仅供体验。</p>
+      <p>行情为示例数据，交易使用模拟积分。节点数来自各市场的本机试验。</p>
       <div><a href="./whitepaper.pdf" target="_blank" rel="noopener">白皮书 ↗</a><a href="https://github.com/LiamTang827/pinomarket" target="_blank" rel="noopener">GitHub ↗</a></div>
     </div>
   </footer>
@@ -92,13 +94,19 @@
       <div class="event-heading"><p id="event-kicker"></p><h2 id="trade-title"></h2></div>
       <button class="icon-button" type="button" data-icon="close" aria-label="关闭" id="close"></button>
     </div>
+    <div id="ticket-nav" role="group" aria-label="选择市场视图">
+      <button type="button" data-panel="trade" aria-pressed="true">模拟交易</button>
+      <button type="button" data-panel="ordering" aria-pressed="false">排序回放</button>
+      <button type="button" data-panel="nodes" aria-pressed="false">验证节点 <span id="ticket-nodes"></span></button>
+    </div>
+    <div id="trial-panel" hidden></div>
     <div id="trade-content">
       <section class="event-panel">
         <div class="price-row"><span>「是」的模拟概率</span><strong id="event-price"></strong><span id="event-change"></span></div>
         <div class="chart-wrap" id="chart"></div>
         <div class="axis"><span>24 小时前</span><span>12 小时前</span><span>当前</span></div>
         <details id="rules" open><summary>事件规则</summary><p id="rule"></p></details>
-        <p class="fine-print">按固定示例价格即时成交，仅记录模拟积分和份额。事件结束后不兑付，交易不进入五节点验证网络。</p>
+        <p class="fine-print">模拟交易按示例价格即时记账，不参与节点试验，事件结束后不兑付。</p>
       </section>
       <form id="trade-form">
         <div id="actions"><button type="button" data-action="buy" aria-pressed="true">买入</button><button type="button" data-action="sell" aria-pressed="false">卖出</button></div>
@@ -115,7 +123,7 @@
       <span data-icon="check"></span><h2 id="completed-title">模拟交易已成交</h2>
       <p id="outcome"></p><p id="cash-after"></p>
       <div><button type="button" class="secondary" id="continue">继续浏览</button><button type="button" class="primary" id="view-trades">查看持仓</button></div>
-      <a class="case-link" href="./verify.html">同样买 7 份，为何有人只成交 3 份？查看排序实例 →</a>
+      <button class="case-link" type="button" data-panel="ordering">同样买 7 份，为何有人只成交 3 份？看本市场试验 →</button>
     </div>
   </dialog>
   <noscript>请启用 JavaScript 以加载市场和模拟账户。</noscript>

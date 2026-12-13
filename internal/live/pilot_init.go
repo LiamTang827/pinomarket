@@ -27,6 +27,8 @@ func RunPilotInitCLI(args []string) error {
 	fs.DurationVar(&o.BlockInterval, "block-interval", 500*time.Millisecond, "minimum block commit interval")
 	fs.StringVar(&o.Ordering, "ordering", OrderingIdentity, "identity or aion")
 	fs.StringVar(&o.Ingress, "ingress", "", "software for simulated protected ingress")
+	fs.StringVar(&o.Listing, "listing", "", "optional single YES listing slug, requires -price")
+	fs.Int64Var(&o.PriceCents, "price", 0, "fixed YES price in cents (1..99), requires -listing")
 	var aion AionPolicy
 	fs.Int64Var(&aion.ClockSkewMS, "clock-skew-ms", 5, "aion: assumed clock skew bound in milliseconds")
 	fs.Int64Var(&aion.DelayVariationMS, "delay-variation-ms", 75, "aion: assumed delay variation bound in milliseconds")
@@ -36,6 +38,15 @@ func RunPilotInitCLI(args []string) error {
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*dir) == "" {
 		return errors.New("pilot-init requires -dir NEW_DIRECTORY and -validators name=IPv4,... (flags only)")
+	}
+	var customOffer bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "listing" || f.Name == "price" {
+			customOffer = true
+		}
+	})
+	if customOffer && (o.Listing == "" || o.PriceCents == 0) {
+		return errors.New("specify -listing and -price together or omit both")
 	}
 	if o.Ordering == OrderingAion {
 		o.Aion = &aion
