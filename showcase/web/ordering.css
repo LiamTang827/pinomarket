@@ -51,6 +51,9 @@
 .proof-details > code { display:block; padding:10px; font-size:12px; background:#f4f6fa; border-radius:7px; overflow-wrap:anywhere; }
 .proof-details > div { margin:11px 0; }
 .proof-details a, .join-pilot { color:var(--blue); font-size:13px; font-weight:550; margin-right:18px; }
+.trial-links { display:flex; flex-wrap:wrap; gap:8px 18px; margin-top:14px; }
+.trial-links a { margin-right:0; }
+.trial-links a:hover { text-decoration:underline; }
 .node-stats { padding:14px 0; background:#f4f7fe; border-radius:14px; }
 .node-stats div { flex:1; text-align:center; border-right:1px solid #dae4f5; }
 .node-stats div:last-child { border:none; }

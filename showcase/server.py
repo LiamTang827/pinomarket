@@ -1,6 +1,7 @@
 """Local HTTP API for the Pinomarket paper account and ordering pilot."""
 import argparse
 import fcntl
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -10,13 +11,14 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from evidence import load_evidence
 from market import MarketLedger, TradeError
-from pilot import run_pilot
+from pilot import IdleTimeout, ValidatorGate, run_pilot
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -30,6 +32,12 @@ STATIC = {
     "/": (WEB / "index.html", "text/html; charset=utf-8"),
     "/index.html": (WEB / "index.html", "text/html; charset=utf-8"),
     "/verify.html": (WEB / "verify.html", "text/html; charset=utf-8"),
+    "/validators.html": (WEB / "validators.html", "text/html; charset=utf-8"),
+    "/explorer.html": (WEB / "explorer.html", "text/html; charset=utf-8"),
+    **{f"/{name}.css": (WEB / f"{name}.css", "text/css; charset=utf-8")
+       for name in ("network", "explorer", "validators")},
+    **{f"/{name}.js": (WEB / f"{name}.js", "text/javascript; charset=utf-8")
+       for name in ("network", "explorer", "validators", "receipt")},
     "/markets.json": (WEB / "markets.json", "application/json; charset=utf-8"),
     "/market.js": (WEB / "market.js", "text/javascript; charset=utf-8"),
     "/market.css": (WEB / "market.css", "text/css; charset=utf-8"),
@@ -98,11 +106,46 @@ class Busy(Exception):
         self.run_id = run_id
 
 
+TERMINAL = ("verified", "stopped", "failed")
+
+
+@lru_cache(maxsize=512)
+def verified_market(directory, slug, price, nodes, revision):
+    # A fresh process re-verifies old artifacts. Repeated dashboard polls may
+    # reuse the result until either public file changes on disk.
+    return load_evidence(REPO, dict(id=slug, yes=price, nodes=nodes), directory)
+
+
+def check_record(directory, state, trial):
+    public = directory / "public-artifacts"
+    if public.is_symlink():
+        raise ValueError("Unexpected artifact directory")
+    revision = []
+    for name in ("manifest.json", "alice-proof.json"):
+        file = public / name
+        if file.is_symlink() or not file.is_file():
+            raise ValueError("Missing artifact")
+        info = file.stat()
+        revision.append((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    verified = verified_market(public, trial["market"], trial["price"], trial["nodes"], tuple(revision))
+    if (verified["packet"] != state.get("packet_id") or verified["context"] != state["evidence"]["context"]
+            or verified["context"] != state.get("context", verified["context"])
+            or state["nodes"] != verified["nodes"] or state["limit"] != verified["price"]):
+        raise ValueError("Recorded trial does not match its public proof")
+    if "node" in state and not any(p["id"] == state["node"] and p["key"] == state.get("key")
+                                   for p in verified["peers"]):
+        raise ValueError("Validator identity does not match its network")
+    state["evidence"] = verified
+
+
 class Runs:
-    def __init__(self, directory):
+    def __init__(self, directory, trials):
         self.directory = directory
+        self.trials = trials
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.cancel = threading.Event()
+        self.gate = None
         self.thread = None
         self.active = None
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -115,16 +158,72 @@ class Runs:
 
     def get(self, run_id):
         path = self.directory / run_id / "state.json"
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
             return None
         with self.lock:
-            state = json.loads(path.read_bytes())
-            if run_id != self.active and state["stage"] not in ("verified", "failed"):
+            try:
+                state = json.loads(path.read_bytes())
+            except (OSError, ValueError, RecursionError):
+                return None
+            if not isinstance(state, dict) or state.get("id") != run_id or not isinstance(state.get("stage"), str):
+                return None
+            state.setdefault("startedAt", path.stat().st_mtime_ns // 1_000_000)
+            if run_id != self.active and state["stage"] not in TERMINAL:
                 state.update(stage="failed", error="这轮试验在服务重启前中断。可以提交一轮新的试验。")
                 save_state(path.parent, state)
+            gate = self.gate if run_id == self.active else None
+        if "node" in state:
+            live = state["stage"] in ("ready", "admitting", "admitted", "locked")
+            state["health"] = gate.health() if live and gate else None
+        if "market" in state and state["stage"] == "verified":
+            try:
+                check_record(path.parent, state, self.trials[state["market"]])
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
+                    RecursionError, subprocess.SubprocessError):
+                state.pop("evidence", None)
+                state.pop("orders", None)
+                state.update(stage="failed", artifacts={}, error="本轮签名材料缺失或复核失败。")
         return state
 
-    def start(self, quantity, limit, market=None, first=None):
+    def records(self, operators=False):
+        active, history = None, []
+        for directory in self.directory.iterdir():
+            if not re.fullmatch("[a-f0-9]{32}", directory.name):
+                continue
+            state = self.get(directory.name)
+            if (not state or not isinstance(state.get("market"), str)
+                    or state["market"] not in self.trials or type(state["startedAt"]) is not int):
+                continue
+            if operators:
+                if not any(p["id"] == state.get("node") for p in self.trials[state["market"]]["peers"]):
+                    continue
+                if state["stage"] not in TERMINAL:
+                    active = state
+                    continue
+            elif state["stage"] != "verified":
+                continue
+            history.append(state)
+        history.sort(key=lambda row: row["startedAt"], reverse=True)
+        return {"active": active, "history": history} if operators else history
+
+    def control(self, run_id, action):
+        with self.lock:
+            if self.active != run_id or not self.gate:
+                raise Busy(self.active)
+            path = self.directory / run_id
+            state = json.loads((path / "state.json").read_bytes())
+            if action == "run":
+                if state["stage"] != "ready":
+                    raise Busy(self.active)
+                state["stage"] = "admitting"
+                self.gate.proceed.set()
+            else:
+                state["stage"] = "stopping"
+                self.cancel.set()
+            save_state(path, state)
+        return state
+
+    def start(self, quantity, limit, market=None, first=None, node=None):
         with self.lock:
             if self.stop.is_set():
                 raise RuntimeError("服务正在关闭。")
@@ -134,10 +233,14 @@ class Runs:
             path = self.directory / run_id
             path.mkdir(mode=0o700)
             state = dict(id=run_id, mode="live", stage="starting", quantity=quantity,
-                         limit=limit, artifacts={})
+                         limit=limit, artifacts={}, startedAt=time.time_ns() // 1_000_000)
             if market:
                 state.update(market=market["market"], first=first, nodes=market["nodes"])
+            if node:
+                state.update(node=node, health=None)
             save_state(path, state)
+            self.gate = ValidatorGate(node) if node else None
+            self.cancel = threading.Event()
             self.active = run_id
             self.thread = threading.Thread(
                 target=self.execute, args=(path, state.copy()), name="ordering-pilot")
@@ -155,7 +258,14 @@ class Runs:
                 trial = dict(id=state["market"], yes=state["limit"], nodes=state["nodes"])
                 fields["evidence"] = load_evidence(REPO, trial, path / "public-artifacts")
             with self.lock:
+                if self.cancel.is_set():
+                    if fields["stage"] not in TERMINAL:
+                        return
+                    fields = ({"stage": "failed", "error": "服务关闭，本轮试验已中断。"}
+                              if self.stop.is_set() else {"stage": "stopped"})
                 state.update(fields)
+                if state["stage"] in TERMINAL:
+                    state["endedAt"] = time.time_ns() // 1_000_000
                 state["artifacts"] = {
                     key: f"/api/runs/{path.name}/artifacts/{filename}"
                     for key, filename in PUBLIC_FILES.items()
@@ -163,21 +273,28 @@ class Runs:
                     and (key != "proof" or state["stage"] == "verified")
                 }
                 save_state(path, state)
+                if state["stage"] in TERMINAL:
+                    self.active = None
 
         try:
-            run_pilot(REPO, path, state["quantity"], state["limit"], update, self.stop, **config)
-            if state["stage"] != "verified":
+            run_pilot(REPO, path, state["quantity"], state["limit"], update, self.cancel, gate=self.gate, **config)
+            if state["stage"] not in TERMINAL:
                 raise RuntimeError("试验结束时还未取得可验证的订单证明。")
+        except IdleTimeout:
+            update({"stage": "failed", "error": "节点已空闲 10 分钟，试验网络已自动关闭。"})
         except Exception as error:
-            print(f"Pilot {path.name}: {error}", file=sys.stderr, flush=True)
+            if not self.cancel.is_set():
+                print(f"Pilot {path.name}: {error}", file=sys.stderr, flush=True)
             update({"stage": "failed", "error": "这轮试验未能完成。请查看展示服务终端中的原因，然后重试。"})
         finally:
             with self.lock:
-                self.active = None
+                if self.active == path.name:
+                    self.active = None
 
     def close(self):
         self.stop.set()
         with self.lock:
+            self.cancel.set()
             worker = self.thread
         if worker:
             worker.join()
@@ -240,6 +357,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in self.server.trial_files:
             source = self.server.trial_files[path]
             return self.send_file(source, "application/json", source.name)
+        if path in ("/api/validators", "/api/market-runs.json"):
+            if not self.local_origin():
+                return self.json(403, {"error": "请从本地 Pinomarket 页面读取节点记录。"})
+            return self.json(200, self.server.runs.records(operators=path == "/api/validators"))
         if path == "/api/portfolio":
             if not self.local_origin():
                 return self.json(403, {"error": "请从本地 Pinomarket 页面访问模拟账户。"})
@@ -257,17 +378,45 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_file(EXAMPLE / name, "application/json", name)
         match = RUN_PATH.fullmatch(path)
         if match:
+            if not self.local_origin():
+                return self.json(403, {"error": "请从本地 Pinomarket 页面读取试验记录。"})
             run_id, filename = match.groups()
             state = self.server.runs.get(run_id)
             if state and filename is None:
                 return self.json(200, state)
-            if state and path in state["artifacts"].values():
+            if (state and filename in PUBLIC_FILES.values() and isinstance(state.get("artifacts"), dict)
+                    and path in state["artifacts"].values()):
                 location = self.server.runs.directory / run_id / "public-artifacts" / filename
-                return self.send_file(location, "application/json", filename)
+                if not location.parent.is_symlink() and not location.is_symlink():
+                    return self.send_file(location, "application/json", filename)
         self.json(404, {"error": "找不到这个页面或试验记录。"})
 
+    def validator_action(self, body):
+        action = self.path.rsplit("/", 1)[1]
+        try:
+            if action == "start":
+                if (not isinstance(body, dict) or set(body) != {"market", "node"}
+                        or not isinstance(body["market"], str) or body["market"] not in self.server.trials):
+                    return self.json(400, {"error": "请选择已有市场及该市场中的验证节点。"})
+                trial = self.server.trials[body["market"]]
+                if not any(peer["id"] == body["node"] for peer in trial["peers"]):
+                    return self.json(400, {"error": "请选择该市场中的验证节点。"})
+                state = self.server.runs.start(7, trial["price"], trial, "bob", body["node"])
+            else:
+                if (not isinstance(body, dict) or set(body) != {"id"} or not isinstance(body["id"], str)
+                        or not re.fullmatch("[a-f0-9]{32}", body["id"])):
+                    return self.json(400, {"error": "需要有效的试验编号。"})
+                state = self.server.runs.control(body["id"], action)
+        except Busy as error:
+            return self.json(409, {"error": "已有试验在运行或当前状态不允许此操作，请刷新查看。",
+                                   "run_id": error.run_id})
+        except RuntimeError as error:
+            return self.json(503, {"error": str(error)})
+        self.json(202, state)
+
     def do_POST(self):
-        if self.path not in ("/api/runs", "/api/trades", "/api/market-trials"):
+        if self.path not in ("/api/runs", "/api/trades", "/api/market-trials",
+                             "/api/validators/start", "/api/validators/run", "/api/validators/stop"):
             return self.json(404, {"error": "找不到这个接口。"})
         if not self.local_origin():
             return self.json(403, {"error": "请从本地 Pinomarket 页面提交订单。"})
@@ -280,6 +429,8 @@ class Handler(BaseHTTPRequestHandler):
             order = json.loads(self.rfile.read(size))
         except (ValueError, UnicodeError, RecursionError):
             return self.json(400, {"error": "请提交有效的 JSON 订单。"})
+        if self.path.startswith("/api/validators/"):
+            return self.validator_action(order)
         if self.path == "/api/trades":
             try:
                 result = self.server.market.trade(order)
@@ -326,7 +477,7 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.example = example
         server.trials, server.trial_files = market_archive()
-        server.runs = Runs(args.data_dir.resolve())
+        server.runs = Runs(args.data_dir.resolve(), server.trials)
         def stop_server(signum, frame):
             server.runs.stop.set()
             threading.Thread(target=server.shutdown, daemon=True).start()

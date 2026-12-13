@@ -102,7 +102,7 @@ function nodeView(trial) {
     </tr><tr id="public-key-${i}" hidden><td colspan="5"><code>${peer.key}</code></td></tr>`).join("")}</tbody>
   </table>
   <p class="node-hint">Alice 获得 ${trial.peers.filter(p=>p.promised).length} 份受理承诺，按证书时间排第 ${alice+1}，成交 ${trial.orders[alice].filled} 份。签名多不会提高排位。「名单收录」只统计本轮被采纳且含有该订单的名单，空白不代表节点离线。</p>
-  <a class="join-pilot" href="https://github.com/LiamTang827/pinomarket/blob/main/docs/ORDERING_PILOT.zh-CN.md#邀请其他人运行节点" target="_blank" rel="noopener">如何运行一个验证节点 ↗</a>`;
+  `;
 }
 
 function proofDetails(trial, runId) {
@@ -129,6 +129,8 @@ function renderTrial() {
     ${current?.evidence ? `<button id="change-run">${rerun ? "查看原记录" : "查看重跑结果"}</button>` : ""}
   </div>
   ${selectedPanel === "nodes" ? nodeView(trial) : replay(trial)}
+  <div class="trial-links"><a class="join-pilot" href="./validators.html?market=${trial.market}&batch=${trial.lockId}">参与这个市场的验证 →</a>
+    <a class="join-pilot" href="./explorer.html?batch=${trial.lockId}">在浏览器中查看批次 →</a></div>
   ${proofDetails(trial,rerun && current.id)}
   ${publicSite ? "" : `<div class="repeat-run">
     <div aria-live="polite"><strong>本地重跑</strong><span id="trial-status"></span></div>

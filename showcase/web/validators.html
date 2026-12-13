@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="选择要参与的市场，运行本地验证节点，查看受理、计时和解密记录。">
+  <title>验证节点 · Pinomarket</title>
+  <link rel="icon" href="./assets/logo.png">
+  <link rel="stylesheet" href="./market.css">
+  <link rel="stylesheet" href="./network.css">
+  <link rel="stylesheet" href="./validators.css">
+  <script defer src="./network.js"></script>
+  <script defer src="./receipt.js"></script>
+  <script defer src="./validators.js"></script>
+</head>
+<body class="network">
+  <header>
+    <div class="wrap top">
+      <a class="brand" href="./"><img src="./assets/logo.png" width="38" height="38" alt="">Pinomarket</a>
+      <nav aria-label="主导航">
+        <a href="./">市场</a>
+        <a href="./validators.html" aria-current="page">验证节点</a>
+        <a href="./explorer.html">浏览器</a>
+        <a href="./#portfolio">我的持仓</a>
+        <a href="./verify.html">排序验证</a>
+      </nav>
+      <a href="./whitepaper.pdf" class="network-paper" target="_blank" rel="noopener">白皮书 ↗</a>
+    </div>
+  </header>
+  <main id="validators" class="wrap"><div class="network-loading" role="status">正在读取验证节点…</div></main>
+  <footer>
+    <div class="wrap footer-in">
+      <span>Pinomarket · 协议试验</span>
+      <p>节点记录来自本机试验。模拟交易和节点试验分别记账。</p>
+      <div><a href="./whitepaper.pdf" target="_blank" rel="noopener">白皮书 ↗</a><a href="https://github.com/LiamTang827/pinomarket" target="_blank" rel="noopener">GitHub ↗</a></div>
+    </div>
+  </footer>
+  <noscript>请启用 JavaScript 以查看记录。</noscript>
+</body>
+</html>

@@ -1,6 +1,7 @@
 """Run one local ordering pilot and export independently verifiable results."""
 
 import json
+from http.client import HTTPConnection, HTTPException
 import os
 import shutil
 import subprocess
@@ -10,6 +11,49 @@ import time
 from pathlib import Path
 from typing import Callable
 from urllib.request import ProxyHandler, build_opener
+
+
+class IdleTimeout(Exception):
+    """The operator never requested an admission window."""
+
+
+class ValidatorGate:
+    """Hold a fresh committee at readiness until the operator starts its one batch."""
+
+    def __init__(self, node):
+        self.node = node
+        self.proceed = threading.Event()
+        self.context = None
+        self.port = None
+
+    def wait(self, manifest, first_port, validators, update, stop, timeout=600):
+        peer = next(p for p in manifest["peers"] if p["id"] == self.node)
+        self.context = manifest["context"]
+        self.port = int(first_port) + peer["index"]
+        deadline = time.monotonic() + timeout
+        update({"stage": "ready", "key": peer["public_key"], "context": self.context,
+                "expiresAt": int((time.time() + timeout) * 1000)})
+        while not self.proceed.wait(0.25):
+            _check_running(stop, validators)
+            if time.monotonic() >= deadline:
+                raise IdleTimeout()
+
+    def health(self):
+        # Never issue a request to a browser-supplied address or follow redirects.
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=0.7)
+        try:
+            conn.request("GET", "/health")
+            response = conn.getresponse()
+            result = json.loads(response.read(4096))
+            if (response.status == 200 and isinstance(result, dict) and result.get("ok") is True
+                    and result.get("node") == self.node and result.get("context") == self.context
+                    and type(result.get("height")) is int and result["height"] > 0):
+                return {"node": self.node, "height": result["height"], "ok": True}
+        except (OSError, ValueError, HTTPException):
+            pass
+        finally:
+            conn.close()
+        return {"node": self.node, "height": None, "ok": False}
 
 
 def _stop_processes(processes):
@@ -105,7 +149,7 @@ def _publish(source, output):
 
 def run_pilot(repo: Path, run_dir: Path, quantity: int, limit: int,
               update: Callable[[dict], None], stop: threading.Event, *,
-              listing=None, price=60, nodes=5, alice_first=False, ports=None):
+              listing=None, price=60, nodes=5, alice_first=False, ports=None, gate=None):
     if type(quantity) is not int or not 1 <= quantity <= 10:
         raise ValueError("Quantity must be an integer from 1 to 10.")
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -151,6 +195,8 @@ def run_pilot(repo: Path, run_dir: Path, quantity: int, limit: int,
                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
                 validators[name] = (proc, log_path)
             _network(binary, ["ready", "-dir", public, "-timeout", "60s"], stop, validators, timeout=65)
+            if gate:
+                gate.wait(manifest, api, validators, update, stop)
             opened = json.loads(_network(binary, ["open", "-dir", public], stop, validators))
             update({"stage": "admitting", "round": opened["number"], "quorum": quorum})
             submissions = [("bob", 7, price), ("alice", quantity, limit)]
